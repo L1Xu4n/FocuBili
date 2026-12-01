@@ -161,16 +161,26 @@ jobs:
         run: flutter test --no-pub test/player_action_feedback_test.dart test/player_feedback_layout_test.dart test/player_tap_gesture_test.dart test/subscription_migration_test.dart test/subscription_request_scope_test.dart test/cache_file_lock_test.dart test/image_resource_cache_test.dart test/cached_player_overlay_service_test.dart test/windows_media_cache_service_test.dart test/desktop_disk_cache_session_test.dart test/desktop_offline_cache_location_test.dart
 
       - name: Build Windows debug application
+        shell: pwsh
         run: |
+          # Handle native exit codes explicitly so archive failures can reach the retry check.
+          $PSNativeCommandUseErrorActionPreference = $false
           dart tool/write_build_metadata.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # media_kit deletes and fetches an invalid archive on the next configure.
           for ($attempt = 1; $attempt -le 4; $attempt++) {
+            $buildOutput = $null
             flutter build windows --debug --no-pub 2>&1 | Tee-Object -Variable buildOutput
             $buildExitCode = $LASTEXITCODE
             if ($buildExitCode -eq 0) { break }
             if ($attempt -eq 4 -or ($buildOutput -join "`n") -notmatch '(?:ANGLE|mpv-dev-[^\s/]+)\.7z\s+Integrity check failed') {
               exit $buildExitCode
+            }
+            # Reinitialize the bundle install prefix on the next CMake configure.
+            # Keep the archives so media_kit can re-download only those that fail verification.
+            foreach ($cmakeState in @('build/windows/x64/CMakeCache.txt', 'build/windows/x64/CMakeFiles')) {
+              if (Test-Path -LiteralPath $cmakeState) {
+                Remove-Item -LiteralPath $cmakeState -Recurse -Force -ErrorAction Stop
+              }
             }
             Write-Warning "media_kit archive failed verification; retrying Windows build ($attempt/3)."
             Start-Sleep -Seconds (5 * $attempt)
