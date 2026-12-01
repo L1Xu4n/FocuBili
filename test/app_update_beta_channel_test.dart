@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:focubili/app.dart';
 import 'package:focubili/services/app_update_service.dart';
+import 'package:focubili/services/first_launch_service.dart';
 
 const _preview = AppUpdateInstallation(
   packageName: 'com.focubili.app.preview',
@@ -324,6 +327,53 @@ void main() {
       expect(requests, 3);
     },
   );
+
+  /// 经过真实启动门禁后，断网时仍用上次检查持久化的版本和摘要显示提示。
+  testWidgets('offline startup shows the cached update version', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      FirstLaunchService.agreementAcceptedKey: true,
+      FirstLaunchService.loginGuideShownKey: true,
+    });
+    final firstLaunch = DateTime(2026, 11, 10, 8);
+    final cached = AppUpdateController(
+      versionProvider: _InstalledStableVersion(),
+      clock: () => firstLaunch,
+      updateService: AppUpdateService(
+        releaseLoader: () async => {
+          'tag_name': 'v2.0.0',
+          'body':
+              '${AppUpdateService.releaseSummaryStartMarker}\n'
+              '- 更新摘要\n${AppUpdateService.releaseSummaryEndMarker}',
+        },
+      ),
+    );
+    addTearDown(cached.dispose);
+    await cached.triggerStartupCheckIfNeeded();
+
+    final restarted = AppUpdateController(
+      versionProvider: _InstalledStableVersion(),
+      clock: () => firstLaunch.add(const Duration(hours: 6)),
+      updateService: AppUpdateService(
+        releaseLoader: () async => throw const SocketException('offline'),
+      ),
+    );
+    addTearDown(restarted.dispose);
+    await tester.pumpWidget(
+      FocuBiliApp(appUpdateController: restarted, checkForUpdatesOnStart: true),
+    );
+    await tester.pumpAndSettle();
+
+    expect(restarted.result.status, AppUpdateStatus.failed);
+    expect(restarted.result.latestVersion, isNull);
+    expect(restarted.showUpdateBadge, isTrue);
+    expect(find.text('发现新版本 2.0.0：更新摘要'), findsOneWidget);
+    expect(find.textContaining('发现新版本 null'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // 让主页和个人页的会话查询在卸载后走完超时计时。
+    await tester.pump(const Duration(seconds: 13));
+  });
 
   test('startup network errors retry after fifteen minutes', () async {
     var now = DateTime(2026, 11, 10, 8);

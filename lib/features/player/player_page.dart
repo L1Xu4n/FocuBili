@@ -267,7 +267,30 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   late VideoPart _currentPart;
   BilibiliInteractionState _interactionState = const BilibiliInteractionState();
-  bool _interactionLoading = false;
+  bool _readingInteractionState = false;
+  bool _interactionNeedsOnlineRefresh = false;
+
+  /// 供详情与作者卡锁定互动，离线清空的状态需等在线播放重新读取。
+  bool get _interactionLoading =>
+      _playingOffline ||
+      _interactionNeedsOnlineRefresh ||
+      _readingInteractionState;
+
+  /// 当前分 P 已打开在线源、互动仍被锁定且没有在途读取时才可重试。
+  bool get _canRetryVideoInteractionState =>
+      !_playingOffline &&
+      _interactionNeedsOnlineRefresh &&
+      !_readingInteractionState &&
+      _onlineMetadataPart ==
+          (_activeVideo.bvid, _activeVideo.aid, _currentPart.cid);
+
+  /// 重新核对入口条件，防止连续点击或旧回调重复发起读取。
+  void _retryVideoInteractionState() {
+    if (mounted && _canRetryVideoInteractionState) {
+      _startVideoInteractionStateLoad();
+    }
+  }
+
   int _interactionLoadRevision = 0;
   final Map<int, String> _videoInteractionActions = <int, String>{};
 
@@ -309,8 +332,10 @@ class _PlayerPageState extends State<PlayerPage>
   /// 清除读取状态，同稿切分 P 时保留已知互动，写操作自行释放各目标的锁。
   @override
   void _resetOnlineInteractionState({bool keepVideoState = false}) {
-    _interactionLoading = false;
+    _readingInteractionState = false;
     if (keepVideoState) return;
+    _interactionNeedsOnlineRefresh =
+        _playingOffline && !_activeVideo.isCourse && _activeVideo.aid > 0;
     _interactionState = const BilibiliInteractionState();
     _authorFollowingStates.clear();
     _likeCountDelta = 0;
@@ -633,7 +658,17 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   Widget build(BuildContext context) {
     _refreshPlayerTools();
-    return _buildPlayerPage(context);
+    final buttonStyle = TextButtonTheme.of(context).style;
+    return TextButtonTheme(
+      data: TextButtonThemeData(
+        style: _playingOffline || _interactionNeedsOnlineRefresh
+            ? (buttonStyle ?? const ButtonStyle()).copyWith(
+                backgroundBuilder: _guardDisabledFollowTap,
+              )
+            : buttonStyle,
+      ),
+      child: _buildPlayerPage(context),
+    );
   }
 }
 

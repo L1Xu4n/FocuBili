@@ -6,9 +6,11 @@ import 'package:focubili/features/player/enhancements/interactive_video_overlay.
 import 'package:focubili/features/player/player_page.dart';
 import 'package:focubili/models/player_enhancement.dart';
 import 'package:focubili/models/video_preview.dart';
+import 'package:focubili/services/bilibili_auth_service.dart';
 import 'package:focubili/services/bilibili_interaction_service.dart';
 import 'package:focubili/services/bilibili_player_enhancement_service.dart';
 import 'package:focubili/services/bilibili_service.dart';
+import 'package:focubili/services/cache_lifecycle.dart';
 import 'package:focubili/services/native_playback_service.dart';
 import 'package:focubili/services/video_tag_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -207,6 +209,7 @@ class _Writes extends BilibiliInteractionService {
   final refresh = Completer<BilibiliInteractionState>();
   final earlierRead = Completer<BilibiliInteractionState>();
   int reads = 0;
+  int folderReads = 0;
 
   /// 留住 P2 的第一次读取，检验写完成触发的刷新优先回填。
   @override
@@ -241,11 +244,14 @@ class _Writes extends BilibiliInteractionService {
   Future<void> setFollowing({required int mid, required bool following}) =>
       _record('follow', mid);
 
-  /// 提供可通过实际收藏弹窗勾选的目录。
+  /// 记录在线收藏目录的读取，并返回可实际勾选的目录。
   @override
   Future<List<BilibiliFavoriteFolder>> loadFavoriteFolders({
     required int aid,
-  }) async => const [BilibiliFavoriteFolder(mediaId: 81, title: '测试收藏夹')];
+  }) async {
+    folderReads++;
+    return const [BilibiliFavoriteFolder(mediaId: 81, title: '测试收藏夹')];
+  }
 
   /// 记录多选收藏夹提交对应的稿件。
   @override
@@ -269,10 +275,31 @@ class _Tags extends _VideoDetails {
   }
 }
 
+class _VerifiedInteractionAuth extends BilibiliAuthService {
+  static const _cookie = 'SESSDATA=test; bili_jct=test';
+
+  /// 给真实互动服务提供当前测试账号的内存会话。
+  @override
+  Future<T?> withVerifiedInteractionSession<T>(
+    T Function(int mid, String cookieHeader, int generation, int revision)
+    create,
+  ) async => create(
+    int.parse(CacheLifecycle.accountScope.substring('mid:'.length)),
+    _cookie,
+    accountMutationGeneration,
+    CacheLifecycle.account.value,
+  );
+
+  /// 若测试误触发写入，让它通过会话复核并被请求记录器捕获。
+  @override
+  Future<String> readCookieHeader() async => _cookie;
+}
+
 /// 从播放器页面打开真实控件，服务只替换网络、媒体和离线库。
 Future<void> _mountPlayer(
   WidgetTester tester,
   _Playback playback, {
+  VideoPreview video = _videoA,
   BilibiliInteractionService? interactions,
   BilibiliPlayerEnhancementService? enhancements,
   BilibiliService? details,
@@ -287,7 +314,7 @@ Future<void> _mountPlayer(
   await tester.pumpWidget(
     MaterialApp(
       home: PlayerPage(
-        video: _videoA,
+        video: video,
         initialPartCid: partCid,
         playbackService: playback,
         bilibiliService: details ?? _VideoDetails(),
@@ -550,6 +577,253 @@ void main() {
         await unmountAb(tester);
       });
     }
+
+    // 通过清晰度菜单往返切换，核对可见按钮和先前已排队的回调。
+    testWidgets('local playback locks account actions until online refresh', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final playback = _Playback();
+      final interactions = _Writes();
+      await _mountPlayer(
+        tester,
+        playback,
+        interactions: interactions,
+        partCid: _partA2.cid,
+      );
+      _expectInteractions(tester, selected: false);
+      expect(interactions.reads, 1);
+      const labels = {
+        'video-like-button': '已点赞',
+        'video-coin-button': '已投币',
+        'video-favorite-button': '已收藏',
+        'video-owner-follow-button': '已关注',
+      };
+      final onlineActions = [
+        for (final key in labels.keys)
+          tester.widget<TextButton>(find.byKey(Key(key))).onPressed!,
+      ];
+
+      // 暂停并保留控制层，用完整竖屏直接点击详情，避免折叠播放器。
+      await _tap(tester, 'play-pause-button');
+      await _tap(tester, 'quality-menu');
+      await _tap(tester, 'quality-local-cache');
+      expect(playback.localOpens, 1);
+      final offlineHint = find.text('离线播放期间暂不加载账号互动状态，切回在线播放后可操作。');
+      expect(offlineHint, findsOneWidget);
+      for (final key in labels.keys) {
+        final button = find.byKey(Key(key));
+        expect(tester.widget<TextButton>(button).onPressed, isNull);
+        expect(button.hitTestable(), findsOneWidget);
+        await tester.tap(button);
+        await tester.pump();
+      }
+      for (final action in onlineActions) {
+        action();
+      }
+      await tester.pump();
+      expect(
+        ModalRoute.of(tester.element(find.byType(PlayerPage)))?.isCurrent,
+        isTrue,
+      );
+      expect(interactions.reads, 1);
+      expect(interactions.folderReads, 0);
+      expect(interactions.writes, isEmpty);
+      expect(find.byKey(const Key('coin-option-1')), findsNothing);
+      for (final key in [
+        'current-video-app-favorite-button',
+        'current-video-learning-list-button',
+        'portrait-note-button',
+      ]) {
+        final localButton = find.descendant(
+          of: find.byKey(Key(key)),
+          matching: find.byType(TextButton),
+        );
+        expect(tester.widget<TextButton>(localButton).onPressed, isNotNull);
+      }
+
+      await _tap(tester, 'quality-menu');
+      await _tap(tester, 'quality-64', settle: false);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(interactions.reads, 2);
+      for (final key in labels.keys) {
+        expect(
+          tester.widget<TextButton>(find.byKey(Key(key))).onPressed,
+          isNull,
+        );
+      }
+      interactions.earlierRead.complete(_selected.copyWith(coinCount: 1));
+      await tester.pumpAndSettle();
+      expect(offlineHint, findsNothing);
+      for (final entry in labels.entries) {
+        final button = find.byKey(Key(entry.key));
+        expect(tester.widget<TextButton>(button).onPressed, isNotNull);
+        expect(
+          find.descendant(of: button, matching: find.text(entry.value)),
+          findsOneWidget,
+        );
+      }
+      await _tap(tester, 'video-coin-button');
+      expect(find.byKey(const Key('coin-option-1')), findsOneWidget);
+      expect(find.byKey(const Key('coin-option-2')), findsNothing);
+      expect(interactions.writes, isEmpty);
+      await unmountAb(tester);
+    });
+
+    // 用真实服务验证部分响应和切换账号后晚到的合作作者响应。
+    testWidgets('partial online refresh stays locked until retry succeeds', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final previousScope = CacheLifecycle.accountScope;
+      CacheLifecycle.accountScope = 'mid:42';
+      addTearDown(() => CacheLifecycle.accountScope = previousScope);
+      const coauthorMid = 303;
+      final video = VideoPreview(
+        bvid: _videoA.bvid,
+        aid: _videoA.aid,
+        cid: _videoA.cid,
+        title: _videoA.title,
+        ownerMid: _videoA.ownerMid,
+        ownerName: _videoA.ownerName,
+        parts: _videoA.parts,
+        authors: const [
+          VideoAuthor(mid: 301, name: '作者 A'),
+          VideoAuthor(mid: coauthorMid, name: '合作作者'),
+        ],
+      );
+      final recoveredCoins = Completer<String>();
+      final oldCoauthorFollow = Completer<String>();
+      final writes = <String>[];
+      var coinReads = 0;
+      var coauthorReads = 0;
+      final interactions = BilibiliInteractionService(
+        authService: _VerifiedInteractionAuth(),
+        // 模拟投币接口业务错误，以及合作作者请求成功但缺少关注状态。
+        request: (endpoint, {required cookieHeader, body}) async {
+          if (body != null) writes.add(endpoint.path);
+          final payload = switch (endpoint.path) {
+            '/x/web-interface/archive/coins' =>
+              ++coinReads < 3 ? '{"code":-400}' : await recoveredCoins.future,
+            '/x/relation'
+                when endpoint.queryParameters['fid'] == '$coauthorMid' =>
+              switch (++coauthorReads) {
+                3 => '{"code":0,"data":{}}',
+                4 => await oldCoauthorFollow.future,
+                _ => '{"code":0,"data":{"attribute":2}}',
+              },
+            '/x/relation' => '{"code":0,"data":{"attribute":2}}',
+            '/x/web-interface/archive/has/like' => '{"code":0,"data":true}',
+            '/x/v3/fav/folder/created/list-all' =>
+              '{"code":0,"data":{"list":[{"id":81,"fav_state":1}]}}',
+            _ => throw StateError('意外请求 ${endpoint.path}'),
+          };
+          return BilibiliInteractionResponse(statusCode: 200, body: payload);
+        },
+      );
+      const labels = {
+        'video-like-button': '已点赞',
+        'video-coin-button': '已投币',
+        'video-favorite-button': '已收藏',
+        'video-owner-follow-button': '已关注',
+        'video-author-follow-button-$coauthorMid': '已关注',
+      };
+      const retryKey = 'retry-video-interaction-state';
+      final retry = find.widgetWithText(TextButton, '重试');
+      final playback = _Playback();
+      await _mountPlayer(
+        tester,
+        playback,
+        video: video,
+        interactions: interactions,
+        partCid: _partA2.cid,
+      );
+      expect(coinReads, 1);
+      expect(
+        tester
+            .widget<TextButton>(find.byKey(const Key('video-coin-button')))
+            .onPressed,
+        isNotNull,
+      );
+
+      await _tap(tester, 'play-pause-button');
+      await _tap(tester, 'quality-menu');
+      await _tap(tester, 'quality-local-cache');
+      expect(playback.localOpens, 1);
+      expect(retry, findsNothing);
+      await _tap(tester, 'quality-menu');
+      await _tap(tester, 'quality-64');
+      expect(coinReads, 2);
+      expect(retry.hitTestable(), findsOneWidget);
+      for (final entry in labels.entries) {
+        final button = find.byKey(Key(entry.key));
+        expect(tester.widget<TextButton>(button).onPressed, isNull);
+        expect(
+          find.descendant(of: button, matching: find.text(entry.value)),
+          findsNothing,
+        );
+        await _tap(tester, entry.key);
+      }
+      expect(writes, isEmpty);
+      expect(find.byKey(const Key('coin-option-1')), findsNothing);
+
+      final queuedRetry = tester.widget<TextButton>(retry).onPressed!;
+      await _tap(tester, retryKey);
+      expect(find.text('正在读取账号互动状态…'), findsOneWidget);
+      expect(retry, findsNothing);
+      queuedRetry();
+      await tester.pump();
+      expect(coinReads, 3);
+      expect(writes, isEmpty);
+      recoveredCoins.complete('{"code":0,"data":{"multiply":1}}');
+      await tester.pumpAndSettle();
+      expect(coauthorReads, 3);
+      expect(retry.hitTestable(), findsOneWidget);
+      for (final key in labels.keys) {
+        expect(
+          tester.widget<TextButton>(find.byKey(Key(key))).onPressed,
+          isNull,
+        );
+      }
+
+      await _tap(tester, retryKey);
+      expect(coauthorReads, 4);
+      expect(find.text('正在读取账号互动状态…'), findsOneWidget);
+      CacheLifecycle.accountScope = 'mid:43';
+      CacheLifecycle.accountChanged();
+      oldCoauthorFollow.complete('{"code":0,"data":{"attribute":2}}');
+      await tester.pumpAndSettle();
+      expect(retry.hitTestable(), findsOneWidget);
+      final coauthorButton = find.byKey(
+        const Key('video-author-follow-button-$coauthorMid'),
+      );
+      expect(tester.widget<TextButton>(coauthorButton).onPressed, isNull);
+      expect(
+        find.descendant(of: coauthorButton, matching: find.text('已关注')),
+        findsNothing,
+      );
+
+      await _tap(tester, retryKey);
+      expect(coauthorReads, 5);
+      expect(retry, findsNothing);
+      for (final entry in labels.entries) {
+        final button = find.byKey(Key(entry.key));
+        expect(tester.widget<TextButton>(button).onPressed, isNotNull);
+        expect(
+          find.descendant(of: button, matching: find.text(entry.value)),
+          findsOneWidget,
+        );
+      }
+      await _tap(tester, 'video-coin-button');
+      expect(find.byKey(const Key('coin-option-1')), findsOneWidget);
+      expect(find.byKey(const Key('coin-option-2')), findsNothing);
+      expect(writes, isEmpty);
+      await unmountAb(tester);
+      // 账号变更也通知了全局课程下载队列，推进其会话探测的超时。
+      await tester.pump(const Duration(seconds: 10));
+    });
 
     testWidgets('quality menu cancels pending tags and resumes them online', (
       tester,

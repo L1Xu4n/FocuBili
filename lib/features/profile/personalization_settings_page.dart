@@ -918,30 +918,45 @@ class _PersonalizationSettingsPageState
     widget.appPlatform ?? AppPlatformDetector.current,
   ).supportsMeteredNetworkDetection;
 
-  Widget _buildCodecPreferenceTile() => ListTile(
-    key: const Key('playback-codec-preference'),
-    leading: const Icon(Icons.memory_rounded),
-    title: const Text('视频编码策略'),
-    enabled: !_saving,
-    onTap: _saving ? null : () => _codecMenuKey.currentState?.showButtonMenu(),
-    subtitle: Text(
-      _preferences.codecPreference == PlaybackCodecPreference.dataSaver
-          ? '硬解省流：在目标画质内优先设备确认支持的低码率硬解轨道（保留兼容回退）'
-          : '兼容优先：优先选择通用兼容性更高的 AVC 轨道，下次加载生效',
-    ),
-    trailing: PopupMenuButton<PlaybackCodecPreference>(
-      key: _codecMenuKey,
+  /// 让省流选项的标题和说明反映当前平台实际使用的解码策略。
+  Widget _buildCodecPreferenceTile(AppPlatform platform) {
+    const dataSaver = PlaybackCodecPreference.dataSaver;
+    final isAndroid = platform == AppPlatform.android;
+    final dataSaverLabel = isAndroid ? dataSaver.label : '优先省流（HEVC / AV1）';
+    final dataSaverDescription = isAndroid
+        ? '在目标画质内，仅在设备确认支持硬解时优先选用低码率 HEVC / AV1 轨道（保留兼容回退）'
+        : '在目标画质内优先选择低码率 HEVC / AV1 轨道，解码失败时自动回退 AVC。部分设备可能使用软解，增加功耗。';
+
+    return ListTile(
+      key: const Key('playback-codec-preference'),
+      leading: const Icon(Icons.memory_rounded),
+      title: const Text('视频编码策略'),
       enabled: !_saving,
-      tooltip: '选择视频编码策略',
-      icon: const Icon(Icons.arrow_drop_down),
-      initialValue: _preferences.codecPreference,
-      onSelected: _setCodecPreference,
-      itemBuilder: (context) => [
-        for (final option in PlaybackCodecPreference.values)
-          PopupMenuItem(value: option, child: Text(option.label)),
-      ],
-    ),
-  );
+      onTap: _saving
+          ? null
+          : () => _codecMenuKey.currentState?.showButtonMenu(),
+      subtitle: Text(
+        _preferences.codecPreference == dataSaver
+            ? '$dataSaverLabel：$dataSaverDescription'
+            : '兼容优先：优先选择通用兼容性更高的 AVC 轨道，下次加载生效',
+      ),
+      trailing: PopupMenuButton<PlaybackCodecPreference>(
+        key: _codecMenuKey,
+        enabled: !_saving,
+        tooltip: '选择视频编码策略',
+        icon: const Icon(Icons.arrow_drop_down),
+        initialValue: _preferences.codecPreference,
+        onSelected: _setCodecPreference,
+        itemBuilder: (context) => [
+          for (final option in PlaybackCodecPreference.values)
+            PopupMenuItem(
+              value: option,
+              child: Text(option == dataSaver ? dataSaverLabel : option.label),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildPlaybackSourceTile() => ListTile(
     leading: const Icon(Icons.play_circle_outline_rounded),
@@ -1253,7 +1268,7 @@ class _PersonalizationSettingsPageState
         _buildDefaultQualityTile(forWifi: true),
         _buildDefaultQualityTile(forWifi: false),
         _buildPlaybackSourceTile(),
-        _buildCodecPreferenceTile(),
+        _buildCodecPreferenceTile(platform),
         SwitchListTile.adaptive(
           key: const Key('wifi-only-offline-downloads'),
           value: wifiOnlyDownloads,

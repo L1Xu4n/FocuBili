@@ -72,6 +72,34 @@ void main() {
   // 恢复平台覆盖，避免桌面测试影响其他页面。
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
+  const codecCopy = {
+    AppPlatform.android: ('硬解省流', '仅在设备确认支持硬解时优先选用'),
+    AppPlatform.windows: ('优先省流（HEVC / AV1）', '解码失败时自动回退 AVC。部分设备可能使用软解'),
+    AppPlatform.macos: ('优先省流（HEVC / AV1）', '解码失败时自动回退 AVC。部分设备可能使用软解'),
+  };
+  for (final MapEntry(key: platform, value: (label, description))
+      in codecCopy.entries) {
+    /// 从实际设置菜单选择省流，核对当前平台的选项名称和说明。
+    testWidgets('${platform.name} 显示对应平台的省流编码文案', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(home: PersonalizationSettingsPage(appPlatform: platform)),
+      );
+      await tester.pumpAndSettle();
+      await _tapVisible(
+        tester,
+        find.byKey(const Key('open-playback-focus-settings')),
+      );
+      final tile = find.byKey(const Key('playback-codec-preference'));
+      await _tapVisible(tester, tile);
+      expect(find.text('兼容优先'), findsOneWidget);
+      await _tapVisible(tester, find.text(label));
+
+      final subtitle = tester.widget<ListTile>(tile).subtitle! as Text;
+      expect(subtitle.data, startsWith('$label：'));
+      expect(subtitle.data, contains(description));
+    });
+  }
+
   for (final platform in [
     AppPlatform.linux,
     AppPlatform.windows,

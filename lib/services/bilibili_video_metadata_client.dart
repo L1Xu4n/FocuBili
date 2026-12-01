@@ -36,56 +36,78 @@ class BilibiliVideoMetadataCache {
   BilibiliVideoMetadataCache({
     this.ttl = const Duration(minutes: 5),
     this.maxEntries = 200,
+    this.maxBytes = 8 * 1024 * 1024,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
   final Duration ttl;
   final int maxEntries;
+  final int maxBytes;
   final DateTime Function() _clock;
-  final _bodies = <Object, (DateTime, String)>{};
+  final _bodies = <Object, ({DateTime expiresAt, String body, int bytes})>{};
   final _pending = <Object, (Future<String>, Map<String, Object?>)>{};
   int _revision = CacheLifecycle.account.value;
+  int _totalBytes = 0;
 
   /// 首次访问新账号时释放旧正文与在途工作。
   void _syncAccount() {
     if (_revision == CacheLifecycle.account.value) return;
     _revision = CacheLifecycle.account.value;
     _bodies.clear();
+    _totalBytes = 0;
     _pending.clear();
   }
 
   /// 读取有效正文并提升到最近使用位置。
   String? _read(Object key) {
     final entry = _bodies.remove(key);
-    if (entry == null || !_clock().isBefore(entry.$1)) return null;
+    if (entry == null) return null;
+    if (!_clock().isBefore(entry.expiresAt)) {
+      _totalBytes -= entry.bytes;
+      return null;
+    }
     _bodies[key] = entry;
-    return entry.$2;
+    return entry.body;
   }
 
-  /// 保存正文并维持固定条目上限。
+  /// 清理过期正文，再按最近使用顺序满足条数和 UTF-8 字节预算。
   void _write(Object key, String body) {
-    if (maxEntries <= 0) return;
-    _bodies.remove(key);
-    _bodies[key] = (_clock().add(ttl), body);
-    while (_bodies.length > maxEntries) {
-      _bodies.remove(_bodies.keys.first);
+    if (maxEntries <= 0 || maxBytes <= 0 || body.length > maxBytes) return;
+    final bytes = utf8.encode(body).length;
+    if (bytes > maxBytes) return;
+    final now = _clock();
+    _bodies.removeWhere((existingKey, entry) {
+      final remove = existingKey == key || !now.isBefore(entry.expiresAt);
+      if (remove) _totalBytes -= entry.bytes;
+      return remove;
+    });
+    while (_bodies.length >= maxEntries || _totalBytes + bytes > maxBytes) {
+      _totalBytes -= _bodies.remove(_bodies.keys.first)!.bytes;
     }
+    _bodies[key] = (expiresAt: now.add(ttl), body: body, bytes: bytes);
+    _totalBytes += bytes;
   }
 }
 
 /// 请求、解析及结果交付均使用同一份受保护的会话快照。
 class BilibiliVideoMetadataClient {
-  /// 默认客户端共享缓存，注入传输时默认使用隔离缓存与签名器。
+  /// 默认客户端共享缓存，自定义响应上限时默认使用隔离缓存。
   BilibiliVideoMetadataClient({
     BilibiliAuthService? authService,
     VideoMetadataTransport? transport,
     ProblemDiagnosticsService? diagnostics,
     BilibiliVideoMetadataCache? cache,
+    int maxResponseBytes = defaultMaxResponseBytes,
   }) : _auth = authService ?? BilibiliAuthService(),
-       _transport = transport ?? _get,
+       _transport =
+           transport ??
+           ((uri, headers) =>
+               _get(uri, headers, maxResponseBytes: maxResponseBytes)),
        _cache =
            cache ??
-           (transport == null && authService == null
+           (transport == null &&
+                   authService == null &&
+                   maxResponseBytes == defaultMaxResponseBytes
                ? _sharedCache
                : BilibiliVideoMetadataCache()),
        _signer = transport == null
@@ -110,6 +132,7 @@ class BilibiliVideoMetadataClient {
   final BilibiliVideoMetadataCache _cache;
   final BilibiliWbiSigningService _signer;
   static int _requestId = 0;
+  static const int defaultMaxResponseBytes = 2 * 1024 * 1024;
   static const viewPath = '/x/web-interface/wbi/view';
   static const partsPath = '/x/player/pagelist';
   static const _userAgent =
@@ -344,15 +367,17 @@ class BilibiliVideoMetadataClient {
     return response.body;
   }
 
-  /// 使用共享连接读取正文和所有 Set-Cookie 响应头。
+  /// 使用共享连接限制解压后正文的字节数，并保留所有 Set-Cookie 响应头。
   static Future<VideoMetadataResponse> _get(
     Uri uri,
-    Map<String, String> headers,
-  ) async {
+    Map<String, String> headers, {
+    required int maxResponseBytes,
+  }) async {
     final response = await AppHttpTransport.shared.send(
       uri: uri,
       headers: headers,
       followRedirects: false,
+      maxResponseBytes: maxResponseBytes,
     );
     return VideoMetadataResponse(
       response.statusCode,

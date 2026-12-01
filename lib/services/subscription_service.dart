@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:crypto/crypto.dart';
+// HTTP-backed content clients can surface this type from the existing dependency.
+// ignore: depend_on_referenced_packages
+import 'package:http/http.dart' show ClientException;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/public_profile.dart';
@@ -121,6 +125,7 @@ class SubscriptionService extends ChangeNotifier {
   String? backgroundStatus;
   int _generation = 0, _refreshGeneration = 0, _backgroundCursor = 0;
   int? _backgroundRunGeneration;
+  bool _backgroundNetworkDeferred = false;
   int get notificationGeneration => _generation;
   DateTime? _runDeadline;
   bool get backgroundRefreshSupported =>
@@ -1070,7 +1075,7 @@ class SubscriptionService extends ChangeNotifier {
     await _clearIfExpired();
   }
 
-  /// Runs a worker only if its schedule generation and network policy allow it.
+  /// Runs an eligible worker and reports when a network change defers pages.
   Future<void> runBackgroundCheck(
     int generation, {
     Duration budget = const Duration(minutes: 8),
@@ -1087,6 +1092,7 @@ class SubscriptionService extends ChangeNotifier {
       return;
     }
     _backgroundRunGeneration = generation;
+    _backgroundNetworkDeferred = false;
     _runDeadline = _clock().add(budget);
     try {
       if (!await _allowsBackgroundNetwork() || epoch != _epoch || _disposed) {
@@ -1104,6 +1110,8 @@ class SubscriptionService extends ChangeNotifier {
             ? '检查未保存，请检查设备存储'
             : (_runDeadline != null && !_clock().isBefore(_runDeadline!))
             ? '本轮检查已到时限，剩余订阅下次继续'
+            : _backgroundNetworkDeferred
+            ? '已暂停后台检查，剩余订阅将在未计量网络下继续'
             : _checkpoints.values.any((e) => e.error != null)
             ? '检查结束，部分订阅未完成；保留缓存并稍后重试'
             : '后台检查完成';
@@ -1124,6 +1132,25 @@ class SubscriptionService extends ChangeNotifier {
       return false;
     }
   }
+
+  /// Recognizes transport errors, including the public content client's wrappers.
+  bool _isTransportFailure(Object error) => switch (error) {
+    SocketException() ||
+    TimeoutException() ||
+    HttpException() ||
+    TlsException() ||
+    ClientException() ||
+    BilibiliLookupException(isTransportFailure: true) => true,
+    BilibiliLookupException(
+      httpStatus: null,
+      apiCode: null,
+      message: '无法连接到公开内容接口，请检查网络后重试。' ||
+          '公开内容接口响应异常，请稍后重试。' ||
+          '公开内容请求超时，请稍后重试。',
+    ) =>
+      true,
+    _ => false,
+  };
 
   Future<void> setNotificationsEnabled(bool value) async {
     _epoch++;
@@ -1557,6 +1584,7 @@ class SubscriptionService extends ChangeNotifier {
     refreshing = true;
     if (!_disposed) notifyListeners();
     var index = 0;
+    var networkDeferred = false;
     final candidates = <String, SubscriptionFeedItem>{};
     final publicationDates = <String, DateTime>{};
     bool retainCandidate(SubscriptionFeedItem item, DateTime now) {
@@ -1565,9 +1593,31 @@ class SubscriptionService extends ChangeNotifier {
           (observed == null || !observed.isBefore(now.subtract(feedRetention)));
     }
 
-    // At most two sources; pages within a source remain sequential.
+    /// Rechecks background policy before each page and stops both scan workers on denial.
+    Future<bool> canRequestPage() async {
+      if (networkDeferred) return false;
+      if ((_foreground && (manual || _backgroundRunGeneration == null)) ||
+          !wifiOnlyBackgroundRefresh) {
+        return true;
+      }
+      if (!await _allowsBackgroundNetwork()) {
+        networkDeferred = true;
+        if (_backgroundRunGeneration != null) _backgroundNetworkDeferred = true;
+      }
+      return !networkDeferred;
+    }
+
+    /// Shares the page gate when a request fails in flight during a network change.
+    Future<bool> deferAfterTransportFailure(Object error) async =>
+        _isTransportFailure(error) && !await canRequestPage();
+
+    /// Scans one source at a time, with at most two workers per round.
     Future<void> worker() async {
-      while (index < pending.length && enabled && _canRun && epoch == _epoch) {
+      while (index < pending.length &&
+          !networkDeferred &&
+          enabled &&
+          _canRun &&
+          epoch == _epoch) {
         final source = pending[index++];
         final cp = _checkpoints[source.key];
         if (cp == null || !_active(source, epoch)) continue;
@@ -1583,8 +1633,17 @@ class SubscriptionService extends ChangeNotifier {
             });
           }
           if (!_active(source, epoch)) continue;
-          candidates.addAll(await _scan(source, epoch, publicationDates));
-        } catch (_) {
+          candidates.addAll(
+            await _scan(
+              source,
+              epoch,
+              publicationDates,
+              canRequestPage,
+              deferAfterTransportFailure,
+            ),
+          );
+        } catch (error) {
+          if (await deferAfterTransportFailure(error)) break;
           // Storage failure is visible; independent sources may still be read.
         }
       }
@@ -1930,11 +1989,13 @@ class SubscriptionService extends ChangeNotifier {
     await refresh();
   }
 
-  /// Advances live coverage and promotes it only after closing the scan.
+  /// Persists live coverage page by page and yields when network policy defers a request.
   Future<Map<String, SubscriptionFeedItem>> _scan(
     SubscriptionSource source,
     int epoch,
     Map<String, DateTime> publicationDates,
+    Future<bool> Function() canRequestPage,
+    Future<bool> Function(Object) deferAfterTransportFailure,
   ) async {
     final lease = _roundLease;
     final discovered = <String, SubscriptionFeedItem>{};
@@ -1983,7 +2044,7 @@ class SubscriptionService extends ChangeNotifier {
         pages.add(pageNumber + i);
       }
       for (final requestedPage in pages) {
-        if (!active()) break;
+        if (!active() || !await canRequestPage() || !active()) break;
         final page = await _requestPage(
           source,
           requestedPage,
@@ -2140,7 +2201,9 @@ class SubscriptionService extends ChangeNotifier {
         cp = SourceCheckpoint.fromJson(_checkpoints[source.key]!.toJson());
       }
     } catch (error) {
-      if (error is! _SubscriptionSitePaused && active()) {
+      if (error is! _SubscriptionSitePaused &&
+          active() &&
+          !await deferAfterTransportFailure(error)) {
         await _mutate(() {
           if (!active()) return;
           final current = _checkpoints[source.key]!;

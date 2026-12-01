@@ -36,6 +36,7 @@ class Content implements BilibiliPublicContentService {
   int? holdMid;
   int? holdPage;
   Object? Function(int mid, int page)? failure;
+  void Function(int mid, int page)? onPageServed;
 
   /// Serves a synthetic page with optional latency and structured failures.
   Future<CreatorContentPage<CreatorVideo>> page(int mid, int index) async {
@@ -49,6 +50,7 @@ class Content implements BilibiliPublicContentService {
     final error = failure?.call(mid, index);
     if (error != null) throw error;
     final data = pages[mid] ?? [[]];
+    onPageServed?.call(mid, index);
     return CreatorContentPage(
       items: index <= data.length ? data[index - 1] : [],
       page: index,

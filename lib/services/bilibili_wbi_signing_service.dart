@@ -1,6 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+// 兼容现有依赖提供的 HTTP 客户端异常类型。
+// ignore: depend_on_referenced_packages
+import 'package:http/http.dart' show ClientException;
 
 import 'app_http_client.dart';
 import 'cache_lifecycle.dart';
@@ -18,12 +23,17 @@ abstract interface class BilibiliRequestFailure {
 /// 表示签名材料不可用，错误消息不回显 Cookie、地址或响应正文。
 class WbiSigningException implements Exception, BilibiliRequestFailure {
   /// 创建固定、可直接展示的签名失败提示。
-  const WbiSigningException({this.httpStatus, this.apiCode});
+  const WbiSigningException({
+    this.httpStatus,
+    this.apiCode,
+    this.isTransportFailure = false,
+  });
 
   @override
   final int? httpStatus;
   @override
   final int? apiCode;
+  final bool isTransportFailure;
 
   /// 提示用户重试或显式恢复原请求方式，避免静默切换模式。
   @override
@@ -166,7 +176,7 @@ class BilibiliWbiSigningService {
     }
   }
 
-  /// 从 nav 的 wbi_img 提取材料；游客 nav 的 -101 仍可能包含有效材料。
+  /// 从 nav 提取签名材料，区分传输异常和服务端返回的失败。
   Future<String> _loadKey(
     Map<String, String> headers,
     WbiJsonRequest? requestJson,
@@ -187,8 +197,17 @@ class BilibiliWbiSigningService {
         httpStatus: error.httpStatus,
         apiCode: error.apiCode,
       );
-    } catch (_) {
-      throw const WbiSigningException();
+    } catch (error) {
+      throw WbiSigningException(
+        isTransportFailure: switch (error) {
+          SocketException() ||
+          TimeoutException() ||
+          HttpException() ||
+          TlsException() ||
+          ClientException() => true,
+          _ => false,
+        },
+      );
     }
   }
 

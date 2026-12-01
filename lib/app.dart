@@ -370,17 +370,22 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
       );
   }
 
-  /// 每次真实应用同意协议后按用户开关和冷却策略检查一次；新版本提示优先带上首条更新内容。
+  /// 协议就绪后按冷却策略检查更新，并用未忽略的可用版本及其摘要显示提示。
   Future<void> _initializeUpdateCheck() async {
     await _appUpdateController.initialize(checkOnStart: false);
     await _appUpdateController.triggerStartupCheckIfNeeded();
-    if (!mounted || !_appUpdateController.hasUpdate) {
+    final update = _appUpdateController.availableUpdate;
+    final latestVersion = update?.latestVersion;
+    if (!mounted ||
+        !_appUpdateController.showUpdateBadge ||
+        update == null ||
+        latestVersion == null ||
+        latestVersion.isEmpty) {
       return;
     }
-    final AppUpdateResult result = _appUpdateController.result;
-    final String updateMessage = result.releaseHighlights.isEmpty
-        ? '发现新版本 ${result.latestVersion}，可在“设置 - 关于”中查看。'
-        : '发现新版本 ${result.latestVersion}：${result.releaseHighlights.first}';
+    final String updateMessage = update.releaseHighlights.isEmpty
+        ? '发现新版本 $latestVersion，可在“设置 - 关于”中查看。'
+        : '发现新版本 $latestVersion：${update.releaseHighlights.first}';
     _scaffoldMessengerKey.currentState
       ?..hideCurrentSnackBar()
       ..showSnackBar(

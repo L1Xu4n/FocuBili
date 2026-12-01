@@ -111,7 +111,7 @@ class BilibiliHttpPublicContentService
           ),
         );
 
-  /// Signs public API parameters while preserving upstream failure codes.
+  /// 为公开接口签名，并保留上游失败状态码和传输失败标记。
   Future<Map<String, String>> _signed(
     Map<String, String> parameters,
     String cookie,
@@ -123,6 +123,7 @@ class BilibiliHttpPublicContentService
         'WBI 签名材料暂时不可用，请稍后重试。',
         httpStatus: error.httpStatus,
         apiCode: error.apiCode,
+        isTransportFailure: error.isTransportFailure,
       );
     }
   }

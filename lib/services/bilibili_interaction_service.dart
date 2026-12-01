@@ -57,6 +57,7 @@ class BilibiliInteractionState {
     this.isFavorited = false,
     this.favoriteMediaId,
     this.favoriteMediaIds = const <int>{},
+    this.isComplete = true,
   });
 
   final bool isFollowing;
@@ -66,10 +67,13 @@ class BilibiliInteractionState {
   final int? favoriteMediaId;
   final Set<int> favoriteMediaIds;
 
+  /// 当前视频所有适用的互动状态是否均已确认。
+  final bool isComplete;
+
   /// 判断当前账号是否已经给这支视频投过至少一枚硬币。
   bool get isCoined => coinCount > 0;
 
-  /// 返回只替换指定互动状态的新快照，避免页面更新时丢失收藏夹编号。
+  /// 返回只替换指定字段的新快照，保留收藏夹编号和状态完整性。
   BilibiliInteractionState copyWith({
     bool? isFollowing,
     bool? isLiked,
@@ -77,6 +81,7 @@ class BilibiliInteractionState {
     bool? isFavorited,
     int? favoriteMediaId,
     Set<int>? favoriteMediaIds,
+    bool? isComplete,
     bool clearFavoriteMediaId = false,
     bool clearFavoriteMediaIds = false,
   }) {
@@ -91,6 +96,7 @@ class BilibiliInteractionState {
       favoriteMediaIds: clearFavoriteMediaIds
           ? const <int>{}
           : favoriteMediaIds ?? this.favoriteMediaIds,
+      isComplete: isComplete ?? this.isComplete,
     );
   }
 }
@@ -167,13 +173,13 @@ class BilibiliInteractionService {
   static const _stateTtl = Duration(seconds: 20);
   int _readEpoch = 0;
 
-  /// 读取视频和作者当前状态，单个可选状态接口失败时保留其他已成功状态。
+  /// 读取视频和作者当前状态，保留已确认的字段并标记部分失败。
   Future<BilibiliInteractionState> loadVideoState({
     required String bvid,
     required int aid,
     required int ownerMid,
   }) async {
-    if (aid <= 0) return const BilibiliInteractionState();
+    if (aid <= 0) return const BilibiliInteractionState(isComplete: false);
     final _InteractionSession session = await _openSession();
     final normalizedBvid = bvid.trim();
     final key = (
@@ -242,25 +248,34 @@ class BilibiliInteractionService {
       }
     }
     if (!_matchesCurrentScope(session)) throw _staleSession;
+    final relationValue = relation?['attribute'];
+    final likeValue = likeData is Map
+        ? likeData['data'] ?? likeData['like']
+        : likeData;
+    final coinValue = coinData?['multiply'] ?? coinData?['number'];
+    final complete =
+        (ownerMid <= 0 || _hasNonNegativeInteger(relationValue)) &&
+        _hasBooleanState(likeValue) &&
+        _hasNonNegativeInteger(coinValue) &&
+        (completeFolders ||
+            _hasNonNegativeInteger(favoriteData?['count']) ||
+            _hasBooleanState(
+              favoriteData?['favoured'] ?? favoriteData?['favorited'],
+            ));
     final result = BilibiliInteractionState(
-      isFollowing: _isFollowingAttribute(relation?['attribute']),
-      isLiked: _readBool(
-        likeData is Map ? likeData['data'] ?? likeData['like'] : likeData,
-      ),
-      coinCount: _readInteger(
-        coinData?['multiply'] ?? coinData?['number'],
-      ).clamp(0, 2),
+      isFollowing: _isFollowingAttribute(relationValue),
+      isLiked: _readBool(likeValue),
+      coinCount: _readInteger(coinValue).clamp(0, 2),
       isFavorited:
           favoriteMediaIds.isNotEmpty ||
           (favoriteData != null && _readFavoriteState(favoriteData)),
       favoriteMediaId: favoriteMediaId,
       favoriteMediaIds: Set<int>.unmodifiable(favoriteMediaIds),
+      isComplete: complete,
     );
     if (epoch == _readEpoch) {
       if (completeFolders) _rememberFolders(session, aid, list);
-      if ((ownerMid <= 0 || relation != null) &&
-          (normalizedBvid.isEmpty || (likeData != null && coinData != null)) &&
-          (completeFolders || favoriteData != null)) {
+      if (complete) {
         _videoStates.remove(key);
         _videoStates[key] = (DateTime.now().add(_stateTtl), result);
         if (_videoStates.length > 32) {
@@ -314,7 +329,11 @@ class BilibiliInteractionService {
       }),
       session,
     );
-    return _isFollowingAttribute(data['attribute']);
+    final attribute = data['attribute'];
+    if (!_hasNonNegativeInteger(attribute)) {
+      throw const BilibiliInteractionException('暂时无法确认关注状态，请稍后重试。');
+    }
+    return _isFollowingAttribute(attribute);
   }
 
   /// 关注或取消关注指定 UP 主，并在官方接口成功后返回。
@@ -999,6 +1018,25 @@ class BilibiliInteractionService {
     }
     return value?.toString().trim().toLowerCase() == 'true' ||
         value?.toString().trim() == '1';
+  }
+
+  /// 判断响应是否明确给出布尔状态，区分未选中与缺失字段。
+  bool _hasBooleanState(Object? value) =>
+      value is bool ||
+      value == 0 ||
+      value == 1 ||
+      const {
+        '0',
+        '1',
+        'false',
+        'true',
+      }.contains(value?.toString().trim().toLowerCase());
+
+  /// 判断响应是否明确给出非负整数，区分零与缺失字段。
+  bool _hasNonNegativeInteger(Object? value) {
+    if (value is num) return value >= 0 && value == value.roundToDouble();
+    final parsed = int.tryParse(value?.toString().trim() ?? '', radix: 10);
+    return parsed != null && parsed >= 0;
   }
 
   /// 读取关系接口的 attribute；2 表示已关注，6 表示双方互相关注。

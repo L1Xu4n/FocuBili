@@ -108,14 +108,19 @@ extension _PlayerDetailsView on _PlayerPageState {
     );
   }
 
-  /// 捕获互动请求的代次及稿件、分 P 身份，供异步回填点核对。
+  /// 捕获在线播放代次、稿件分 P 和账号身份，供互动提交和回填核对。
   bool Function() _captureInteractionFence() {
     final video = _activeVideo;
     final cid = _currentPart.cid;
     final epoch = _onlineMetadataEpoch;
+    final accountRevision = CacheLifecycle.account.value;
+    final accountScope = CacheLifecycle.accountScope;
     return () =>
         mounted &&
+        !_playingOffline &&
         epoch == _onlineMetadataEpoch &&
+        CacheLifecycle.account.value == accountRevision &&
+        CacheLifecycle.accountScope == accountScope &&
         _matchesVideoPart(video, cid);
   }
 
@@ -136,7 +141,7 @@ extension _PlayerDetailsView on _PlayerPageState {
           .where((int mid) => mid > 0),
     };
     if (mounted) {
-      _updatePlayerState(() => _interactionLoading = true);
+      _updatePlayerState(() => _readingInteractionState = true);
     }
     try {
       final BilibiliInteractionState state = await _interactionService
@@ -149,6 +154,7 @@ extension _PlayerDetailsView on _PlayerPageState {
       final Map<int, bool> followingStates = <int, bool>{
         if (video.ownerMid > 0) video.ownerMid: state.isFollowing,
       };
+      bool authorFollowComplete = true;
       await Future.wait(
         authorMids.where((int mid) => mid != video.ownerMid).map((
           int mid,
@@ -158,23 +164,28 @@ extension _PlayerDetailsView on _PlayerPageState {
               mid,
             );
           } on Object {
-            // 单个合作作者关系读取失败时保留未关注显示，不影响其他作者和视频互动状态。
+            authorFollowComplete = false;
           }
         }),
       );
-      if (isCurrent()) {
-        _updatePlayerState(() {
-          _interactionState = state;
-          _authorFollowingStates
-            ..clear()
-            ..addAll(followingStates);
-        });
+      if (!isCurrent() ||
+          (_interactionNeedsOnlineRefresh &&
+              (!state.isComplete || !authorFollowComplete))) {
+        return;
       }
+      _updatePlayerState(() {
+        _interactionState = state;
+        _interactionNeedsOnlineRefresh = false;
+        _authorFollowingStates
+          ..clear()
+          ..addAll(followingStates);
+      });
     } on Object {
-      // 未登录或状态接口暂时不可用时，写操作仍会给出明确提示。
+      // 保留当前状态，离线后尚未读到账号状态时继续锁定互动。
     } finally {
-      if (isCurrent()) {
-        _updatePlayerState(() => _interactionLoading = false);
+      // 切换账号后仍要释放本次读取，已开始的新读取自行释放。
+      if (mounted && revision == _interactionLoadRevision) {
+        _updatePlayerState(() => _readingInteractionState = false);
       }
     }
   }
@@ -200,7 +211,7 @@ extension _PlayerDetailsView on _PlayerPageState {
       return;
     }
     _updatePlayerState(release);
-    if ((!isCurrent() || _interactionLoading) &&
+    if ((!isCurrent() || _readingInteractionState) &&
         _onlineMetadataPart ==
             (_activeVideo.bvid, _activeVideo.aid, _currentPart.cid)) {
       _startVideoInteractionStateLoad();
@@ -209,7 +220,9 @@ extension _PlayerDetailsView on _PlayerPageState {
 
   /// 执行指定作者的关注或取消关注，并只更新该作者按钮状态。
   Future<void> _toggleVideoFollow(VideoAuthor author) async {
-    if (_interactionAction != null ||
+    if (!mounted ||
+        _interactionLoading ||
+        _interactionAction != null ||
         author.mid <= 0 ||
         _authorFollowActions.contains(author.mid)) {
       return;
@@ -248,7 +261,10 @@ extension _PlayerDetailsView on _PlayerPageState {
 
   /// 执行点赞或取消点赞，并在接口成功后更新按钮状态。
   Future<void> _toggleVideoLike() async {
-    if (_interactionAction != null || _activeVideo.aid <= 0) {
+    if (!mounted ||
+        _interactionLoading ||
+        _interactionAction != null ||
+        _activeVideo.aid <= 0) {
       return;
     }
     final aid = _activeVideo.aid;
@@ -314,7 +330,10 @@ extension _PlayerDetailsView on _PlayerPageState {
 
   /// 让用户选择投一枚或两枚硬币，并在接口成功后更新已投数量和公开计数。
   Future<void> _addVideoCoin() async {
-    if (_interactionAction != null || _activeVideo.aid <= 0) {
+    if (!mounted ||
+        _interactionLoading ||
+        _interactionAction != null ||
+        _activeVideo.aid <= 0) {
       return;
     }
     final int remainingCoins = 2 - _interactionState.coinCount;
@@ -537,7 +556,10 @@ extension _PlayerDetailsView on _PlayerPageState {
 
   /// 打开收藏夹多选面板，一次提交全部新增和移除目录，也允许创建新目录后共同提交。
   Future<void> _toggleVideoFavorite() async {
-    if (_interactionAction != null || _activeVideo.aid <= 0) {
+    if (!mounted ||
+        _interactionLoading ||
+        _interactionAction != null ||
+        _activeVideo.aid <= 0) {
       return;
     }
     final aid = _activeVideo.aid;
@@ -683,6 +705,28 @@ extension _PlayerDetailsView on _PlayerPageState {
     );
   }
 
+  /// 拦住禁用关注按钮区域的点击，避免外层作者卡打开会读取账号状态的主页。
+  Widget _guardDisabledFollowTap(
+    BuildContext buttonContext,
+    Set<WidgetState> states,
+    Widget? child,
+  ) {
+    final key = buttonContext.widget.key;
+    if (states.contains(WidgetState.disabled) &&
+        key is ValueKey<String> &&
+        (key.value == 'video-owner-follow-button' ||
+            key.value.startsWith('video-author-follow-button-'))) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        // 消耗按钮区域的手势，作者卡的其他区域仍可点开主页。
+        onTap: () {},
+        child: child,
+      );
+    }
+    return child ?? const SizedBox.shrink();
+  }
+
   /// 把公开统计和当前页面尚未重新拉取的本地增减量合并，并避免显示负数。
   int _adjustedInteractionCount(int baseValue, int delta) {
     return (baseValue + delta).clamp(0, 1 << 31);
@@ -819,6 +863,32 @@ extension _PlayerDetailsView on _PlayerPageState {
               _buildReadOnlyStat(Icons.share_outlined, '分享', stats.shareCount),
             ],
           ),
+          if (_playingOffline || _interactionNeedsOnlineRefresh)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: <Widget>[
+                  Text(
+                    _playingOffline
+                        ? '离线播放期间暂不加载账号互动状态，切回在线播放后可操作。'
+                        : _readingInteractionState
+                        ? '正在读取账号互动状态…'
+                        : '账号互动状态暂不可用。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  if (_canRetryVideoInteractionState)
+                    TextButton(
+                      key: const Key('retry-video-interaction-state'),
+                      onPressed: _retryVideoInteractionState,
+                      child: const Text('重试'),
+                    ),
+                ],
+              ),
+            ),
         ],
       ],
     );
