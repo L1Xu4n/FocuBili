@@ -23,6 +23,7 @@ import 'core/theme/app_text_scale.dart';
 import 'features/shell/main_shell.dart';
 import 'models/focus_session.dart';
 import 'models/video_preview.dart';
+import 'platform/app_platform.dart';
 import 'services/app_update_service.dart';
 import 'services/bilibili_deep_link_service.dart';
 import 'services/bilibili_service.dart';
@@ -137,7 +138,7 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
     _videoService = widget.videoService ?? BilibiliVideoInfoService();
     unawaited(_initializeDeepLinks());
     if (widget.checkForUpdatesOnStart) {
-      unawaited(_initializeUpdateCheck());
+      unawaited(_appUpdateController.initialize(checkOnStart: false));
     }
   }
 
@@ -165,7 +166,15 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _clipboardLinkMonitor.setForeground(state == AppLifecycleState.resumed);
     if (_firstLaunchReady) {
-      _subscriptions.setForeground(state == AppLifecycleState.resumed);
+      if (state == AppLifecycleState.resumed) {
+        _subscriptions.setForeground(true);
+      } else if (state == AppLifecycleState.inactive &&
+          AppPlatformDetector.current.isMobile) {
+        // 移动端拉下通知栏或短暂系统弹窗不立即中断在途订阅同步。
+        _subscriptions.scheduleBackground(delay: const Duration(seconds: 3));
+      } else {
+        _subscriptions.setForeground(false);
+      }
     }
   }
 
@@ -271,6 +280,9 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
     _subscriptions.setForeground(
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     );
+    if (widget.checkForUpdatesOnStart) {
+      unawaited(_initializeUpdateCheck());
+    }
     if (_pendingSubscriptionTap) _handleSubscriptionTap();
     _clipboardLinkMonitor.start(
       (String text) => unawaited(_handleClipboardText(text)),
@@ -358,16 +370,22 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
       );
   }
 
-  /// 每次真实应用启动按用户开关检查一次；新版本提示会优先带上第一条简短更新内容。
+  /// 协议就绪后按冷却策略检查更新，并用未忽略的可用版本及其摘要显示提示。
   Future<void> _initializeUpdateCheck() async {
-    await _appUpdateController.initialize(checkOnStart: true);
-    if (!mounted || !_appUpdateController.hasUpdate) {
+    await _appUpdateController.initialize(checkOnStart: false);
+    await _appUpdateController.triggerStartupCheckIfNeeded();
+    final update = _appUpdateController.availableUpdate;
+    final latestVersion = update?.latestVersion;
+    if (!mounted ||
+        !_appUpdateController.showUpdateBadge ||
+        update == null ||
+        latestVersion == null ||
+        latestVersion.isEmpty) {
       return;
     }
-    final AppUpdateResult result = _appUpdateController.result;
-    final String updateMessage = result.releaseHighlights.isEmpty
-        ? '发现新版本 ${result.latestVersion}，可在“设置 - 关于”中查看。'
-        : '发现新版本 ${result.latestVersion}：${result.releaseHighlights.first}';
+    final String updateMessage = update.releaseHighlights.isEmpty
+        ? '发现新版本 $latestVersion，可在“设置 - 关于”中查看。'
+        : '发现新版本 $latestVersion：${update.releaseHighlights.first}';
     _scaffoldMessengerKey.currentState
       ?..hideCurrentSnackBar()
       ..showSnackBar(

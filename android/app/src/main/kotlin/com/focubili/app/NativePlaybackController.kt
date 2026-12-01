@@ -47,12 +47,16 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionResult
+import com.focubili.app.AdaptivePlaybackLoadControl.Profile
+import com.focubili.app.PlaybackRecoveryPolicy.MEDIA_MINIMUM_RETRY_COUNT
 import io.flutter.embedding.engine.renderer.FlutterRenderer
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -116,6 +120,9 @@ class NativePlaybackController(
     private var videoSurface: Surface? = null
     private var currentBvid = ""
     private var currentCourse: CoursePlaybackTarget? = null
+    private var loadedCourseSessionGeneration: Long? = null
+    private var nextOnlineCourseCookieCheckMs = 0L
+    private var courseMediaForbiddenRefreshUsed = false
     // Native enforcement also applies when Flutter timers are suspended.
     private var localCourseMid = 0L
     private var localCourseUntil = 0L
@@ -150,10 +157,10 @@ class NativePlaybackController(
         }
         return true
     }
+    /** 清空已经失效的本地课堂缓存播放。 */
     private fun revokeLocalCourse() {
         if (localCourseMid == 0L) return
-        player?.stop()
-        player?.clearMediaItems()
+        stopAndClearMedia()
         localVideoPath = null; localAudioPath = null
         localSource = false; currentBvid = ""; currentCourse = null
         clearLocalCourseGrant()
@@ -181,12 +188,12 @@ class NativePlaybackController(
     private var ordinaryApiUserAgent: String? = null
     private var linePreference = "smart"
     private var preferNonPcdn = true
+    private var playbackOptions = PlaybackOptions()
     @Volatile private var failedVideoTracks: Set<Pair<Int, String>> = emptySet()
     private var canContinueAsGuest = false
     private var guestOfferGeneration: Long? = null
     private var guestConsentGeneration: Long? = null
     private val wbiSigner = PlaybackWbiSigner()
-    private val subtitleWbiSigner = PlaybackWbiSigner()
     private var currentQuality = DEFAULT_QUALITY
     private var availableQualities = listOf(
         PlaybackQualityOption(DEFAULT_QUALITY, "高清 720P"),
@@ -202,6 +209,7 @@ class NativePlaybackController(
     private var playbackCandidateAttempt = 0
     private var bypassMediaCacheForPlayback = false
     private var latestPlaybackSources: PlaybackSources? = null
+    private val mediaUrlBatch = PlaybackMediaUrlBatch()
     private var playbackRequestToken = 0L
     private var lastProgressSaveElapsedMs = 0L
     private var playbackPhase = PHASE_IDLE
@@ -231,12 +239,33 @@ class NativePlaybackController(
         val qualities: List<PlaybackQualityOption>,
         val videoAlternatives: List<SelectedMediaTrack>,
         val diagnostic: PlaybackRequestDiagnostic,
+        val bufferProfile: Profile,
+        val dashCandidates: DashCandidates? = null,
     )
+
+    /** 保留 playurl 原始线路顺序、服务端返回档位上限和可播视频表示，供同一分 P 切换清晰度。 */
+    private data class DashCandidates(
+        val fetchedAtElapsedMs: Long,
+        val returnedQuality: Int,
+        val videoTracks: List<SelectedMediaTrack>,
+        val audioTrack: SelectedMediaTrack,
+    )
+
+    /** 保存一次 open 的编码与网络偏好，后台请求和媒体源共用此快照。 */
+    private data class PlaybackOptions(
+        val dataSaverCodec: Boolean = false,
+        val preferDataSaving: Boolean = false,
+    ) {
+        val bufferProfile: Profile get() = if (preferDataSaving) Profile.METERED else Profile.STANDARD
+    }
+
+    private enum class VideoDecoderSupport { UNSUPPORTED, PLAYABLE, HARDWARE }
 
     /** 保存一条选中媒体轨道的编码名称和主备地址，供兼容选择与缓存隔离使用。 */
     private data class SelectedMediaTrack(
         val urls: List<String>,
         val representation: PlaybackCacheRepresentation = PlaybackCacheRepresentation(),
+        val hardwareSupported: Boolean = false,
     ) {
         val quality: Int get() = representation.id
         val codec: String get() = representation.codec
@@ -275,9 +304,6 @@ class NativePlaybackController(
         val mode: Int,
     )
 
-    /** 表示播放数据服务返回了可向用户说明的预期错误。 */
-    private class PlaybackSourceException(message: String) : Exception(message)
-
     /** 表示缓存管理请求中可安全展示给 Flutter 页面的预期错误。 */
     private class CacheOperationException(
         val errorCode: String,
@@ -302,6 +328,9 @@ class NativePlaybackController(
         override fun run() {
             if (player != null) {
                 if (!localCourseValid()) revokeLocalCourse()
+                ensureLoadedCourseSessionCurrent(
+                    refreshCookies = SystemClock.elapsedRealtime() >= nextOnlineCourseCookieCheckMs,
+                )
                 sleepTimer.check()
                 saveCurrentPlaybackProgress(force = false)
                 emitPlaybackState()
@@ -363,6 +392,10 @@ class NativePlaybackController(
                         ownerName = call.argument<String>("ownerName").orEmpty(),
                         initialPositionMs = initialPositionMs,
                         course = course,
+                        options = PlaybackOptions(
+                            dataSaverCodec = call.argument<String>("codecPreference") == "dataSaver",
+                            preferDataSaving = call.argument<Boolean>("preferDataSaving") == true,
+                        ),
                     )
                     result.success(null)
                 }
@@ -451,6 +484,16 @@ class NativePlaybackController(
                 if (!localCourseValid()) {
                     revokeLocalCourse()
                     result.error("invalid_course_cache", "课程校验已到期或账号已变化。", null)
+                    return
+                }
+                if (!ensureLoadedCourseSessionCurrent()) {
+                    result.success(null)
+                    return
+                }
+                if (currentCourse != null && !localSource && playbackPhase == PHASE_ERROR &&
+                    player?.mediaItemCount == 0
+                ) {
+                    result.success(null)
                     return
                 }
                 resumeAfterPrepare = true
@@ -604,6 +647,7 @@ class NativePlaybackController(
     /** App 返回前台时按离开前的状态恢复唯一的 Media3 播放器。 */
     fun onHostResume() {
         sleepTimer.check()
+        if (!ensureLoadedCourseSessionCurrent()) return
         if (resumeWhenForeground) {
             resumeAfterPrepare = true
             player?.play()
@@ -767,7 +811,7 @@ class NativePlaybackController(
      * 该方法只修改播放器，不启动 Activity，因此不会主动退出画中画。
      */
     private fun togglePlaybackFromPictureInPicture() {
-        if (!isInPictureInPicture || !playbackPrepared) {
+        if (!ensureLoadedCourseSessionCurrent() || !isInPictureInPicture || !playbackPrepared) {
             return
         }
         val nativePlayer = player ?: return
@@ -813,10 +857,12 @@ class NativePlaybackController(
 
             /** Intent changes also matter while buffering/ended, when isPlaying stays false. */
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!ensureLoadedCourseSessionCurrent()) return
                 emitPlaybackState()
             }
             /** 播放或暂停变化时把最新状态同步给 Flutter。 */
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!ensureLoadedCourseSessionCurrent()) return
                 if (
                     PlaybackPhasePolicy.shouldReturnToReady(
                         playbackPrepared = playbackPrepared,
@@ -834,6 +880,7 @@ class NativePlaybackController(
 
             /** 缓冲、就绪和播完状态变化时更新提示与播放记忆。 */
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!ensureLoadedCourseSessionCurrent()) return
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         playbackPhase = PHASE_LOADING
@@ -842,6 +889,7 @@ class NativePlaybackController(
                     Player.STATE_READY -> {
                         playbackPrepared = true
                         playbackDataRefreshCount = 0
+                        courseMediaForbiddenRefreshUsed = false
                         playbackPhase = PHASE_READY
                         playbackMessage = null
                     }
@@ -882,6 +930,29 @@ class NativePlaybackController(
         })
         player = nativePlayer
         mediaSession = MediaSession.Builder(activity.applicationContext, nativePlayer)
+            .setCallback(object : MediaSession.Callback {
+                /** 在系统控制端操作播放器前重新校验课堂会话。 */
+                @Suppress("DEPRECATION")
+                override fun onPlayerCommandRequest(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    playerCommand: Int,
+                ): Int {
+                    if (!ensureLoadedCourseSessionCurrent()) return SessionResult.RESULT_ERROR_PERMISSION_DENIED
+                    if (currentCourse != null && playerCommand == Player.COMMAND_STOP) {
+                        invalidatePlaybackRequests()
+                        latestPlaybackSources = null
+                        resumeWhenForeground = false
+                        resumeAfterPrepare = false
+                        playbackPrepared = false
+                        stopAndClearMedia()
+                        playbackPhase = PHASE_IDLE
+                        playbackMessage = null
+                        emitPlaybackState()
+                    }
+                    return SessionResult.RESULT_SUCCESS
+                }
+            })
             .setSessionActivity(PendingIntent.getActivity(activity, 41,
                 Intent(activity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
@@ -897,7 +968,9 @@ class NativePlaybackController(
         if (PlaybackTrackPolicy.shouldUseSynchronousCodec(Build.SUPPORTED_ABIS.toList())) {
             renderersFactory.forceDisableMediaCodecAsynchronousQueueing()
         }
-        return ExoPlayer.Builder(activity, renderersFactory).build()
+        return ExoPlayer.Builder(activity, renderersFactory)
+            .setLoadControl(AdaptivePlaybackLoadControl())
+            .build()
     }
 
     /** 播放失败后先轮换备用 CDN，再有限次数刷新播放数据，避免长视频偶发断流直接报错。 */
@@ -905,7 +978,18 @@ class NativePlaybackController(
         nativePlayer: ExoPlayer,
         error: PlaybackException,
     ) {
+        if (currentCourse != null && loadedCourseSessionGeneration == null) return
+        if (!ensureLoadedCourseSessionCurrent()) return
         val failureDetails = inspectPlaybackFailure(error)
+        val hasRefreshBudget = playbackDataRefreshCount < MAX_PLAYBACK_DATA_REFRESH_COUNT
+        val courseMediaForbidden = currentCourse != null && failureDetails.httpStatusCode == 403
+        if (currentCourse != null && CoursePlaybackSourcePolicy.isMediaAuthorizationRejection(
+                failureDetails.httpStatusCode, hasRefreshBudget && !courseMediaForbiddenRefreshUsed,
+            )
+        ) {
+            revokeOnlineCoursePlayback("本节课的媒体访问已被拒绝，请确认购买账号后重新打开。")
+            return
+        }
         if (localSource || currentBvid.isEmpty() || currentCid <= 0L) {
             reportError(
                 buildFinalPlaybackErrorMessage(
@@ -968,7 +1052,7 @@ class NativePlaybackController(
         }
         val candidateCount = sources?.let(::playbackCandidateCount) ?: 0
         val nextCandidateAttempt = playbackCandidateAttempt + 1
-        val shouldRefreshPlayurl = shouldRefreshPlayurlImmediately(failureDetails)
+        val shouldRefreshPlayurl = mediaUrlBatch.rejectIfExpired(failureDetails.httpStatusCode)
         if (!shouldRefreshPlayurl && sources != null && nextCandidateAttempt < candidateCount) {
             playbackCandidateAttempt = nextCandidateAttempt
             playbackPhase = PHASE_LOADING
@@ -984,8 +1068,9 @@ class NativePlaybackController(
             )
             return
         }
-        if (playbackDataRefreshCount < MAX_PLAYBACK_DATA_REFRESH_COUNT) {
+        if (hasRefreshBudget) {
             playbackDataRefreshCount += 1
+            if (courseMediaForbidden) courseMediaForbiddenRefreshUsed = true
             playbackCandidateAttempt = 0
             bypassMediaCacheForPlayback = false
             latestPlaybackSources = null
@@ -1045,17 +1130,6 @@ class NativePlaybackController(
             is java.io.IOException -> "网络输入输出异常（IOException）"
             null -> "未提供底层原因"
             else -> "播放器内部异常（${cause.javaClass.simpleName.ifBlank { "Unknown" }}）"
-        }
-    }
-
-    /** 判断明确过期或被服务器拒绝的媒体地址是否应跳过候选轮换并立即刷新 playurl。 */
-    private fun shouldRefreshPlayurlImmediately(failureDetails: PlaybackFailureDetails): Boolean {
-        return when (failureDetails.httpStatusCode) {
-            HTTP_STATUS_FORBIDDEN,
-            HTTP_STATUS_NOT_FOUND,
-            HTTP_STATUS_GONE,
-            -> true
-            else -> false
         }
     }
 
@@ -1255,16 +1329,18 @@ class NativePlaybackController(
         ownerName: String,
         initialPositionMs: Long?,
         course: CoursePlaybackTarget?,
+        options: PlaybackOptions,
     ) {
         ensurePlayer()
         ensureTexture()
         saveCurrentPlaybackProgress(force = true)
         invalidatePlaybackRequests()
-        player?.stop()
-        player?.clearMediaItems()
+        stopAndClearMedia()
         currentBvid = bvid
         clearLocalCourseGrant()
         currentCourse = course
+        courseMediaForbiddenRefreshUsed = false
+        playbackOptions = options
         canContinueAsGuest = false
         guestConsentGeneration = null
         failedVideoTracks = emptySet()
@@ -1288,6 +1364,7 @@ class NativePlaybackController(
         playbackCandidateAttempt = 0
         bypassMediaCacheForPlayback = false
         latestPlaybackSources = null
+        mediaUrlBatch.reset()
         playbackPhase = PHASE_LOADING
         playbackMessage = if (pendingStartPositionMs > 0L) {
             "正在恢复上次播放位置…"
@@ -1313,10 +1390,11 @@ class NativePlaybackController(
         ensureTexture()
         saveCurrentPlaybackProgress(force = true)
         invalidatePlaybackRequests()
-        player?.stop()
-        player?.clearMediaItems()
+        stopAndClearMedia()
         if (!localCourseValid()) { revokeLocalCourse(); return }
         currentCourse = null
+        courseMediaForbiddenRefreshUsed = false
+        playbackOptions = PlaybackOptions()
         ordinaryApiUserAgentAllowed = false
         ordinaryApiUserAgent = null
         currentBvid = bvid
@@ -1344,6 +1422,7 @@ class NativePlaybackController(
         playbackCandidateAttempt = 0
         bypassMediaCacheForPlayback = true
         latestPlaybackSources = null
+        mediaUrlBatch.reset()
         playbackPhase = PHASE_LOADING
         playbackMessage = "正在打开离线视频…"
         emitPlaybackState()
@@ -1362,6 +1441,7 @@ class NativePlaybackController(
         val mediaItem = MediaItem.Builder()
             .setMediaId("offline:${localFile.absolutePath}")
             .setUri(uri)
+            .setTag(Profile.LOCAL)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(currentTitle.ifBlank { "离线视频" })
@@ -1395,6 +1475,7 @@ class NativePlaybackController(
 
     /** 停止旧媒体传输后只打开独立音轨；切回视频恢复当前位置及暂停状态。 */
     private fun setAudioOnly(enabled: Boolean) {
+        if (!ensureLoadedCourseSessionCurrent()) throw IllegalStateException(COURSE_SESSION_CHANGED_MESSAGE)
         if (audioOnly == enabled) return
         val nativePlayer = player ?: throw IllegalStateException("请先打开视频。")
         val sources = latestPlaybackSources
@@ -1410,8 +1491,7 @@ class NativePlaybackController(
             ListeningMediaService.stop(activity.applicationContext)
         }
         invalidatePlaybackRequests()
-        nativePlayer.stop()
-        nativePlayer.clearMediaItems()
+        stopAndClearMedia()
         audioOnly = enabled
         nativePlayer.trackSelectionParameters = nativePlayer.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled).build()
@@ -1424,19 +1504,21 @@ class NativePlaybackController(
         if (localSource) {
             openLocalVideo(localVideoPath!!, localAudioPath, currentTitle, position,
                 currentBvid, currentCid, currentPageNumber, shouldPlay)
-        } else if (sources != null && (enabled || sources.videoUrls.isNotEmpty())) {
+        } else if (sources != null && currentCourse == null && (enabled || sources.videoUrls.isNotEmpty())) {
             prepareMediaSources(sources)
         } else {
-            // 听视频请求失败或正在刷新地址时，仍允许用户回到视频并重新查询。
+            // 听视频请求失败、在线课堂切流或正在刷新地址时，仍重新校验并查询播放源。
+            latestPlaybackSources = null
             playbackPhase = PHASE_LOADING
             requestPlaybackSources(currentBvid, currentCid, requestedQuality)
         }
         emitPlaybackState()
     }
 
-    /** 保留当前位置与播放状态，再重新请求指定清晰度。 */
+    /** 保留当前位置与播放状态，优先复用当前分 P 的新鲜 DASH 候选。 */
     private fun switchQuality(quality: Int) {
-        if (currentBvid.isEmpty() || currentCid <= 0L) {
+        if (!ensureLoadedCourseSessionCurrent()) return
+        if (localSource || currentBvid.isEmpty() || currentCid <= 0L) {
             reportError("当前没有可切换清晰度的视频。")
             return
         }
@@ -1444,6 +1526,8 @@ class NativePlaybackController(
             return
         }
         val nativePlayer = player ?: return
+        val requestToken = createPlaybackRequestToken()
+        val reusable = latestPlaybackSources?.let { reuseDashQuality(it, quality, requestToken) }
         val shouldResume = nativePlayer.playWhenReady
         pendingStartPositionMs = nativePlayer.currentPosition.coerceAtLeast(0L)
         nativePlayer.pause()
@@ -1458,7 +1542,44 @@ class NativePlaybackController(
         playbackPhase = PHASE_LOADING
         playbackMessage = "正在切换清晰度…"
         emitPlaybackState()
-        requestPlaybackSources(currentBvid, currentCid, quality)
+        if (reusable == null) {
+            requestPlaybackSources(currentBvid, currentCid, quality)
+        } else {
+            channel.invokeMethod("playbackRequestDiagnostic", reusable.diagnostic.toMap(true))
+            prepareMediaSources(reusable)
+        }
+    }
+
+    /** 仅在目标档有可用轨道、播放地址有效且会话代次仍匹配时，用原始候选重新选轨。 */
+    private fun reuseDashQuality(sources: PlaybackSources, quality: Int, requestToken: Long): PlaybackSources? {
+        val candidates = sources.dashCandidates ?: return null
+        val generation = sources.diagnostic.sessionGeneration
+        val age = SystemClock.elapsedRealtime() - candidates.fetchedAtElapsedMs
+        if (mediaUrlBatch.rejected || sources.bvid != currentBvid || sources.cid != currentCid ||
+            quality > candidates.returnedQuality ||
+            age !in 0L until DASH_CANDIDATE_MAX_AGE_MS || !BilibiliSessionGate.isCurrent(generation)
+        ) return null
+        val tracks = selectVideoTracks(candidates.videoTracks, quality, playbackOptions)
+        val selected = tracks.firstOrNull()?.takeIf { it.quality == quality } ?: return null
+        if (!BilibiliSessionGate.validateResponse(generation) { CookieManager.getInstance().getCookie(it) }) {
+            return null
+        }
+        val diagnostic = PlaybackRequestDiagnostic(requestToken, wbiSigningEnabled, quality).apply {
+            sessionGeneration = generation
+            guestSelected = sources.diagnostic.guestSelected
+            selectedQuality = selected.quality
+        }
+        return applyPlaybackRoutePreference(
+            sources.copy(
+                videoUrls = selected.urls,
+                audioUrls = candidates.audioTrack.urls,
+                videoRepresentation = selected.representation,
+                actualQuality = selected.quality,
+                videoAlternatives = tracks.drop(1),
+                diagnostic = diagnostic,
+            ),
+            linePreference, preferNonPcdn,
+        )
     }
 
     /** 将 Media3 切换为指定倍速，并立即同步给 Flutter 与系统媒体会话。 */
@@ -1470,8 +1591,10 @@ class NativePlaybackController(
 
     /** 在单线程后台请求播放数据，并只让最新请求更新当前视频。 */
     private fun requestPlaybackSources(bvid: String, cid: Long, quality: Int) {
+        if (!ensureLoadedCourseSessionCurrent()) return
         val requestToken = createPlaybackRequestToken()
         val course = currentCourse
+        val options = playbackOptions
         val requestLinePreference = linePreference
         val requestPreferNonPcdn = preferNonPcdn
         val diagnostic = PlaybackRequestDiagnostic(requestToken, course == null && wbiSigningEnabled, quality)
@@ -1486,7 +1609,7 @@ class NativePlaybackController(
         playbackRequestExecutor.execute {
             val sourceResult = runCatching {
                 applyPlaybackRoutePreference(
-                    loadPlaybackSources(bvid, cid, quality, diagnostic, course, requestUserAgent),
+                    loadPlaybackSources(bvid, cid, quality, diagnostic, course, requestUserAgent, options),
                     requestLinePreference, requestPreferNonPcdn,
                 )
             }
@@ -1495,20 +1618,36 @@ class NativePlaybackController(
                     return@post
                 }
                 // 在主线程实际发布结果时复查，覆盖后台完成到主线程执行间的网页登录/切换。
-                val sessionStillCurrent = BilibiliSessionGate.validateResponse(diagnostic.sessionGeneration) {
-                    CookieManager.getInstance().getCookie(it)
-                }
-                if (!sessionStillCurrent || !BilibiliSessionGate.isCurrent(diagnostic.sessionGeneration)) {
+                val snapshot = readCookieSnapshot()
+                if (!ensureLoadedCourseSessionCurrent(snapshot = snapshot)) return@post
+                if (snapshot.generation != diagnostic.sessionGeneration ||
+                    !BilibiliSessionGate.isCurrent(diagnostic.sessionGeneration)
+                ) {
                     canContinueAsGuest = false
-                    reportError("登录状态已变化，请重试播放。")
+                    reportPlaybackSessionChange()
+                    return@post
+                }
+                if (course != null && CoursePlaybackSourcePolicy.isInvalidCookieSnapshot(snapshot.state, snapshot.partial)) {
+                    revokeOnlineCoursePlayback(COURSE_SESSION_CHANGED_MESSAGE)
                     return@post
                 }
                 channel.invokeMethod("playbackRequestDiagnostic", diagnostic.toMap(sourceResult.isSuccess))
-                sourceResult.onSuccess(::prepareMediaSources).onFailure { error ->
+                sourceResult.onSuccess { sources ->
+                    mediaUrlBatch.reset()
+                    prepareMediaSources(sources)
+                }.onFailure { error ->
                     canContinueAsGuest = course == null && error is BilibiliCookiePolicy.Unavailable &&
                         error.state == BilibiliCookiePolicy.State.UNKNOWN
                     guestOfferGeneration = diagnostic.sessionGeneration.takeIf { canContinueAsGuest }
-                    reportError(describePlaybackFetchFailure(error))
+                    val message = describePlaybackFetchFailure(error)
+                    if (course != null && ((error is PlaybackSourceException && error.revokeCourseMedia) ||
+                        (error is BilibiliCookiePolicy.Unavailable &&
+                            CoursePlaybackSourcePolicy.isInvalidCookieSnapshot(error.state, partial = false)))
+                    ) {
+                        revokeOnlineCoursePlayback(message)
+                    } else {
+                        reportError(message)
+                    }
                 }
             }
         }
@@ -1525,7 +1664,7 @@ class NativePlaybackController(
         },
     )
 
-    /** 请求播放 JSON，并挑选目标清晰度的 DASH 视频轨和最高质量音频轨。 */
+    /** 请求播放 JSON，按本次偏好选择 DASH 轨道并保存原始 UGC 候选。 */
     private fun loadPlaybackSources(
         bvid: String,
         cid: Long,
@@ -1533,22 +1672,28 @@ class NativePlaybackController(
         diagnostic: PlaybackRequestDiagnostic,
         course: CoursePlaybackTarget?,
         requestUserAgent: String?,
+        options: PlaybackOptions,
     ): PlaybackSources {
         val useWbi = diagnostic.wbiEnabled
-        val responseText = requestPlaybackInfoJson(bvid, cid, quality, diagnostic, course, requestUserAgent)
+        val responseText = requestPlaybackInfoJson(bvid, cid, quality, diagnostic, course, requestUserAgent, options)
+        val fetchedAtElapsedMs = SystemClock.elapsedRealtime()
         diagnostic.stage = "parse"
         val root = JSONObject(responseText)
-        val code = root.optInt("code", -1)
+        val apiCode = root.optInt("code", Int.MIN_VALUE).takeUnless { it == Int.MIN_VALUE }
+        val code = apiCode ?: -1
         diagnostic.apiCode = code
         if (code == -101) diagnostic.observeNavigation(code, false)
         if (code != 0) {
             if (course != null) {
-                throw PlaybackSourceException(when (code) {
-                    -101, -401 -> "登录已失效，请在“我的”重新登录购买课程的账号。"
-                    -403 -> "当前账号没有本节课的播放权限，请确认已购买且课程未过期。"
-                    -404 -> "课程不存在或已下架。"
-                    else -> "课程播放请求失败（错误码：$code），请稍后重试。"
-                })
+                throw PlaybackSourceException(
+                    when (code) {
+                        -101, -401, 401 -> "登录已失效，请在“我的”重新登录购买课程的账号。"
+                        -403, 403 -> "当前账号没有本节课的播放权限，请确认已购买且课程未过期。"
+                        -404, 404 -> "课程不存在或已下架。"
+                        else -> "课程播放请求失败（错误码：$code），请稍后重试。"
+                    },
+                    revokeCourseMedia = CoursePlaybackSourcePolicy.isPlayurlRejection(apiCode),
+                )
             }
             if (code == -351) {
                 throw PlaybackSourceException(
@@ -1569,32 +1714,42 @@ class NativePlaybackController(
         }
         val data = root.optJSONObject("data")
             ?: throw PlaybackSourceException("播放数据服务没有返回视频信息。")
-        val innerCode = data.optInt("code", 0)
         if (course != null && data.has("paid_access") && !data.optBoolean("paid_access", false) && data.optInt("paid_access", 0) != 1) {
-            throw PlaybackSourceException("本节课未获得已购播放权限，请确认购买账号。")
-        }
-        if (course != null && innerCode != 0) {
-            throw PlaybackSourceException("课程播放请求未获授权（错误码：$innerCode），请确认购买账号。")
+            throw PlaybackSourceException("本节课未获得已购播放权限，请确认购买账号。", revokeCourseMedia = true)
         }
         if (course != null && (data.optBoolean("is_drm", false) || data.optInt("is_drm", 0) != 0 || data.optInt("drm_tech_type", 0) != 0)) {
-            throw PlaybackSourceException("本节课需要受保护的官方播放能力，暂不能在原生播放器中打开。")
+            throw PlaybackSourceException(
+                "本节课需要受保护的官方播放能力，暂不能在原生播放器中打开。",
+                revokeCourseMedia = true,
+            )
         }
         if (course != null && (data.optInt("is_preview", 0) != 0 || data.optBoolean("is_preview", false))) {
-            throw PlaybackSourceException("服务器仅提供试看内容，请确认已登录购买课程的账号。")
+            throw PlaybackSourceException("服务器仅提供试看内容，请确认已登录购买课程的账号。", revokeCourseMedia = true)
+        }
+        val innerCode = data.optInt("code", 0)
+        if (course != null && innerCode != 0) {
+            val rejected = CoursePlaybackSourcePolicy.isPlayurlRejection(innerCode)
+            val message = if (rejected) {
+                "课程播放请求未获授权（错误码：$innerCode），请确认购买账号。"
+            } else {
+                "课程播放数据暂不可用（错误码：$innerCode），请稍后重试。"
+            }
+            throw PlaybackSourceException(message, revokeCourseMedia = rejected)
         }
         val dash = data.optJSONObject("dash")
         if (dash == null) {
-            if (course != null) return loadCourseProgressiveSource(bvid, cid, data, course, quality, diagnostic)
+            if (course != null) return loadCourseProgressiveSource(
+                bvid, cid, data, course, quality, diagnostic, options.bufferProfile,
+            )
             throw PlaybackSourceException("该视频没有可用的 DASH 播放数据。")
         }
         val returnedQuality = data.optInt("quality", quality).takeIf { it > 0 } ?: quality
         diagnostic.returnedQuality = returnedQuality
-        val videoTracks = selectMediaTracks(dash.optJSONArray("video"), minOf(quality, returnedQuality))
-            .filterNot { (it.quality to it.codec) in failedVideoTracks }
+        val videoCandidates = readVideoTracks(dash.optJSONArray("video"), options.dataSaverCodec)
+        val videoTracks = selectVideoTracks(videoCandidates, minOf(quality, returnedQuality), options)
         val videoTrack = videoTracks.firstOrNull() ?: SelectedMediaTrack(emptyList())
         diagnostic.selectedQuality = videoTrack.quality.takeIf { it > 0 }
-        val audioTrack = selectMediaTracks(dash.optJSONArray("audio")).firstOrNull()
-            ?: SelectedMediaTrack(emptyList())
+        val audioTrack = selectAudioTrack(dash.optJSONArray("audio"), options.preferDataSaving || options.dataSaverCodec)
         if (videoTrack.urls.isEmpty() && !audioOnly) {
             throw PlaybackSourceException("没有当前设备可解码的安全视频轨道，请尝试其他清晰度或听视频。")
         }
@@ -1612,6 +1767,11 @@ class NativePlaybackController(
             qualities = parseQualityOptions(data, dash, videoTrack.quality.takeIf { it > 0 } ?: returnedQuality),
             videoAlternatives = videoTracks.drop(1),
             diagnostic = diagnostic,
+            bufferProfile = options.bufferProfile,
+            // 课程清晰度切换继续通过原有购买状态校验。
+            dashCandidates = if (course == null) {
+                DashCandidates(fetchedAtElapsedMs, returnedQuality, videoCandidates, audioTrack)
+            } else null,
         )
     }
 
@@ -1623,6 +1783,7 @@ class NativePlaybackController(
         course: CoursePlaybackTarget,
         quality: Int,
         diagnostic: PlaybackRequestDiagnostic,
+        bufferProfile: Profile,
     ): PlaybackSources {
         val segments = data.optJSONArray("durl")
             ?: throw PlaybackSourceException("课程没有返回可支持的播放数据，请稍后重试。")
@@ -1650,6 +1811,7 @@ class NativePlaybackController(
             actualQuality = returnedQuality,
             qualities = parseQualityOptions(data, JSONObject(), returnedQuality),
             videoAlternatives = emptyList(), diagnostic = diagnostic,
+            bufferProfile = bufferProfile,
         )
     }
 
@@ -1661,6 +1823,7 @@ class NativePlaybackController(
         diagnostic: PlaybackRequestDiagnostic,
         course: CoursePlaybackTarget?,
         requestUserAgent: String?,
+        options: PlaybackOptions,
     ): String {
         val useWbi = diagnostic.wbiEnabled
         val snapshot = if (diagnostic.guestSelected) {
@@ -1682,39 +1845,50 @@ class NativePlaybackController(
             BilibiliCookiePolicy.State.ANONYMOUS -> "anonymous"
             else -> "unknown"
         }
+        if (course != null && snapshot.partial) {
+            throw PlaybackSourceException("课堂登录会话读取不完整，请重新登录或重试。", revokeCourseMedia = true)
+        }
         if (snapshot.state != BilibiliCookiePolicy.State.SESSION && snapshot.state != BilibiliCookiePolicy.State.ANONYMOUS) {
             throw BilibiliCookiePolicy.Unavailable(snapshot.state)
         }
         val cookie = snapshot.header
         if (course != null && snapshot.state != BilibiliCookiePolicy.State.SESSION) {
-            throw PlaybackSourceException("请先登录购买课程的 B 站账号。")
+            throw PlaybackSourceException("请先登录购买课程的 B 站账号。", revokeCourseMedia = true)
         }
         val referer = course?.referer ?: buildVideoPageUrl(bvid).orEmpty()
         if (course != null) {
             try {
-                CoursePurchaseGate.verify(course.seasonId,
-                    ensureCurrent = { BilibiliSessionGate.isCurrent(diagnostic.sessionGeneration) },
+                CoursePlaybackSourcePolicy.verifyPurchase(course.seasonId,
+                    isSessionCurrent = { BilibiliSessionGate.isCurrent(diagnostic.sessionGeneration) },
                     loadPage = { page ->
                         diagnostic.stage = "purchase"
                         val paid = JSONObject(requestPlaybackApiJson(
                             Uri.parse("https://$PLAYBACK_API_HOST/pugv/pay/web/my/paid?pn=$page&ps=10"),
-                            referer, cookie, diagnostic,
+                            referer, cookie, diagnostic, courseRequest = true,
                         ))
-                        if (paid.optInt("code", -1) != 0) throw CoursePurchaseException("无法确认课程购买状态，请重新登录或重试。")
-                        val data = paid.optJSONObject("data") ?: throw CoursePurchaseException("课程购买状态数据不完整。")
+                        val code = paid.optInt("code", Int.MIN_VALUE).takeUnless { it == Int.MIN_VALUE }
+                        if (code != 0) {
+                            throw PlaybackSourceException(
+                                "无法确认课程购买状态，请重新登录或重试。",
+                                revokeCourseMedia = CoursePlaybackSourcePolicy.isPurchaseRejection(code),
+                            )
+                        }
+                        val data = paid.optJSONObject("data") ?: throw PlaybackSourceException("课程购买状态数据不完整。")
                         val total = data.optInt("total", -1)
                         val raw = data.optJSONArray("data")
-                        if (raw == null && total != 0) throw CoursePurchaseException("课程购买状态数据不完整。")
+                        if (raw == null && (total != 0 || !data.isNull("data"))) {
+                            throw PlaybackSourceException("课程购买状态数据不完整。")
+                        }
                         val items = (0 until (raw?.length() ?: 0)).map { index ->
-                            val item = raw?.optJSONObject(index) ?: throw CoursePurchaseException("课程购买状态数据不完整。")
+                            val item = raw?.optJSONObject(index) ?: throw PlaybackSourceException("课程购买状态数据不完整。")
                             CoursePurchaseItem(item.optLong("id", 0L),
                                 item.optBoolean("is_expired", false) || item.optInt("is_expired", 0) == 1,
                                 item.optInt("status", 0) == -3)
                         }
                         CoursePurchasePage(total, items)
                     })
-            } catch (error: CoursePurchaseException) {
-                throw PlaybackSourceException(error.message ?: "无法确认课程购买状态，请重试。")
+            } catch (_: JSONException) {
+                throw PlaybackSourceException("课程购买状态数据不完整。")
             }
             val parameters = course.parameters(cid, quality, DASH_FEATURE_FLAG)
             val endpoint = Uri.parse("https://$PLAYBACK_API_HOST/pugv/player/web/playurl?${WbiSigningPolicy.encodeQuery(parameters)}")
@@ -1722,11 +1896,12 @@ class NativePlaybackController(
             diagnostic.wbiSigned = false
             diagnostic.playurlAttempted = true
             diagnostic.httpStatus = null
-            return requestPlaybackApiJson(endpoint, referer, cookie, diagnostic)
+            return requestPlaybackApiJson(endpoint, referer, cookie, diagnostic, courseRequest = true)
         }
         val parameters = mapOf(
             "bvid" to bvid, "cid" to cid.toString(), "qn" to quality.toString(),
-            "fnval" to DASH_FEATURE_FLAG.toString(), "fourk" to "1",
+            "fnval" to (if (options.dataSaverCodec) DASH_AV1_FEATURE_FLAGS else DASH_FEATURE_FLAG).toString(),
+            "fourk" to "1",
         )
         val query = if (useWbi) {
             diagnostic.stage = "signing"
@@ -1762,6 +1937,7 @@ class NativePlaybackController(
         cookie: String,
         diagnostic: PlaybackRequestDiagnostic,
         requestUserAgent: String? = null,
+        courseRequest: Boolean = false,
     ): String {
         val connection = URL(endpoint.toString()).openConnection() as HttpsURLConnection
         try {
@@ -1783,14 +1959,16 @@ class NativePlaybackController(
             }
             val statusCode = connection.responseCode
             diagnostic.httpStatus = statusCode
-            val responseBody = (if (statusCode in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream
-            })?.bufferedReader()?.use { reader -> reader.readText() }.orEmpty()
+            if (courseRequest && CoursePlaybackSourcePolicy.isAuthorizationHttpStatus(statusCode)) {
+                throw PlaybackSourceException(
+                    "课程播放请求未获授权（HTTP $statusCode），请确认购买账号。",
+                    revokeCourseMedia = true,
+                )
+            }
             if (statusCode !in 200..299) {
                 throw PlaybackSourceException("播放数据服务暂时不可用（HTTP $statusCode）。")
             }
+            val responseBody = connection.inputStream.bufferedReader().use { reader -> reader.readText() }
             if (responseBody.isBlank()) {
                 throw PlaybackSourceException("播放数据服务返回了空内容。")
             }
@@ -2065,7 +2243,7 @@ class NativePlaybackController(
     /** 使用固定的播放器元数据地址请求当前分P字幕信息，不允许调用方提供任意主机。 */
     private fun requestSubtitleMetadataJson(bvid: String, cid: Long, diagnostic: MutableMap<String, Any>): String {
         val parameters = try {
-            subtitleWbiSigner.sign(mapOf("bvid" to bvid, "cid" to cid.toString())) {
+            wbiSigner.sign(mapOf("bvid" to bvid, "cid" to cid.toString())) {
                 diagnostic["endpoint"] = "/x/web-interface/nav"
                 requestLimitedSubtitleJson(
                     endpoint = "https://$PLAYBACK_API_HOST/x/web-interface/nav",
@@ -2381,7 +2559,6 @@ class NativePlaybackController(
             connection.connectTimeout = NETWORK_TIMEOUT_MS
             connection.readTimeout = NETWORK_TIMEOUT_MS
             connection.setRequestProperty("Accept", "application/octet-stream")
-            connection.setRequestProperty("Accept-Encoding", "identity")
             connection.setRequestProperty("Referer", buildVideoPageUrl(bvid).orEmpty())
             connection.setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
             readBilibiliCookieHeader().takeIf { cookie -> cookie.isNotBlank() }?.let { cookie ->
@@ -2394,6 +2571,7 @@ class NativePlaybackController(
                     "弹幕服务暂时不可用（HTTP $statusCode）。",
                 )
             }
+            // Android 会透明解压 gzip，上限按输入流的解压后字节计算。
             return connection.inputStream.use(::readDanmakuBytesWithLimit)
         } finally {
             connection.disconnect()
@@ -2660,56 +2838,114 @@ class NativePlaybackController(
         }
     }
 
-    /** 先过滤设备不支持的格式，再按清晰度和同档编码兼容性排序，保留有限回退队列。 */
-    private fun selectMediaTracks(mediaItems: JSONArray?, preferredId: Int? = null): List<SelectedMediaTrack> {
+    /** 验证响应中所有清晰度的视频轨，保留未去重的表示供切换时重新选轨。 */
+    private fun readVideoTracks(mediaItems: JSONArray?, dataSaver: Boolean): List<SelectedMediaTrack> {
         if (mediaItems == null) return emptyList()
-        val candidates = (0 until mediaItems.length()).mapNotNull(mediaItems::optJSONObject)
-            .filter { readMediaUrls(it).isNotEmpty() }
-        fun score(media: JSONObject): Long =
-            (if (preferredId != null) PlaybackTrackPolicy.compatibilityScore(media.optString("codecs")) else 0L) +
-                media.optInt("height").coerceAtLeast(0).toLong() * HEIGHT_SCORE_UNIT +
-                media.optLong("bandwidth").coerceAtLeast(0L)
-        val sorted = if (preferredId == null) candidates.sortedByDescending(::score) else {
-            PlaybackTrackPolicy.playableTracks(candidates, preferredId, { it.optInt("id") }, ::score, ::isVideoTrackSupported)
+        return (0 until mediaItems.length()).mapNotNull { index ->
+            val track = mediaItems.optJSONObject(index)?.let(::readDashTrack) ?: return@mapNotNull null
+            if (track.quality <= 0) return@mapNotNull null
+            when (videoDecoderSupport(track.representation, dataSaver)) {
+                VideoDecoderSupport.UNSUPPORTED -> null
+                VideoDecoderSupport.PLAYABLE -> track
+                VideoDecoderSupport.HARDWARE -> track.copy(hardwareSupported = true)
+            }
         }
-        return sorted.map { media ->
-            val urls = readMediaUrls(media)
-            val segmentBase = media.optJSONObject("segment_base") ?: media.optJSONObject("SegmentBase")
-            SelectedMediaTrack(
-                urls = urls,
-                representation = PlaybackCacheRepresentation(
-                    id = media.optInt("id"),
-                    bandwidth = media.optLong("bandwidth"),
-                    codec = media.optString("codecs").trim(),
-                    mimeType = media.optString("mime_type").ifBlank { media.optString("mimeType") },
-                    width = media.optInt("width"),
-                    height = media.optInt("height"),
-                    frameRate = media.optString("frame_rate").ifBlank { media.optString("frameRate") },
-                    initialization = segmentBase?.let {
-                        it.optString("initialization").ifBlank { it.optString("Initialization") }
-                    }.orEmpty(),
-                    indexRange = segmentBase?.let {
-                        it.optString("index_range").ifBlank { it.optString("indexRange") }
-                    }.orEmpty(),
-                    resourceUrl = urls.firstOrNull().orEmpty(),
-                ),
-            )
-        }.distinctBy { it.quality to it.codec }
     }
 
-    /** Media3 按真实 codec/profile、尺寸和帧率查询设备解码能力；探测失败不冒充支持。 */
-    private fun isVideoTrackSupported(media: JSONObject): Boolean = runCatching {
-        val codec = media.optString("codecs").trim()
-        val mime = MimeTypes.getMediaMimeType(codec) ?: return@runCatching false
-        if (!MimeTypes.isVideo(mime)) return@runCatching false
+    /** 排除曾失败的编码，然后按当前模式选择主轨和解码回退轨。 */
+    private fun selectVideoTracks(
+        candidates: List<SelectedMediaTrack>,
+        preferredQuality: Int,
+        options: PlaybackOptions,
+    ): List<SelectedMediaTrack> {
+        val failed = failedVideoTracks
+        return PlaybackTrackPolicy.videoTracks(
+            candidates, preferredQuality, options.dataSaverCodec,
+            quality = { it.quality }, codec = { it.codec }, bandwidth = { it.representation.bandwidth },
+            score = { PlaybackTrackPolicy.compatibilityScore(it.codec) + trackScore(it) },
+            supported = { (it.quality to it.codec) !in failed },
+            hardwareSupported = { it.hardwareSupported },
+        )
+    }
+
+    /** 仅在响应没有独立音轨时允许单视频源；省流模式优先保留已确认支持的音轨。 */
+    private fun selectAudioTrack(mediaItems: JSONArray?, dataSaver: Boolean): SelectedMediaTrack {
+        val parsed = (0 until (mediaItems?.length() ?: 0)).map { index ->
+            mediaItems?.optJSONObject(index)?.let(::readDashTrack)
+        }
+        return PlaybackTrackPolicy.dashAudioTrack(
+            parsed,
+            score = ::trackScore,
+            bandwidth = { it.representation.bandwidth },
+            dataSavingSupport = if (dataSaver) ::audioDecoderSupport else null,
+        ) ?: SelectedMediaTrack(emptyList())
+    }
+
+    /** 保留原兼容模式按分辨率、码率评分的规则。 */
+    private fun trackScore(track: SelectedMediaTrack): Long =
+        track.representation.height.coerceAtLeast(0).toLong() * HEIGHT_SCORE_UNIT +
+            track.representation.bandwidth.coerceAtLeast(0L)
+
+    /** 解析一条 DASH 表示，并在排序线路前根据全部安全地址确定缓存资源路径。 */
+    private fun readDashTrack(media: JSONObject): SelectedMediaTrack? {
+        val urls = readMediaUrls(media)
+        if (urls.isEmpty()) return null
+        val segmentBase = media.optJSONObject("segment_base") ?: media.optJSONObject("SegmentBase")
+        val representation = PlaybackCacheRepresentation(
+            id = media.optInt("id"),
+            bandwidth = media.optLong("bandwidth"),
+            codec = media.optString("codecs").trim(),
+            mimeType = media.optString("mime_type").ifBlank { media.optString("mimeType") },
+            width = media.optInt("width"),
+            height = media.optInt("height"),
+            frameRate = media.optString("frame_rate").ifBlank { media.optString("frameRate") },
+            initialization = segmentBase?.let {
+                it.optString("initialization").ifBlank { it.optString("Initialization") }
+            }.orEmpty(),
+            indexRange = segmentBase?.let {
+                it.optString("index_range").ifBlank { it.optString("indexRange") }
+            }.orEmpty(),
+        )
+        return SelectedMediaTrack(urls, PlaybackCacheIdentity.withResourceUrls(representation, urls))
+    }
+
+    /** 使用同一个解码器验证视频格式支持和硬件加速属性。 */
+    private fun videoDecoderSupport(
+        representation: PlaybackCacheRepresentation,
+        inspectHardware: Boolean,
+    ): VideoDecoderSupport = runCatching {
+        val codec = representation.codec
+        val mime = MimeTypes.getMediaMimeType(codec) ?: return@runCatching VideoDecoderSupport.UNSUPPORTED
+        if (!MimeTypes.isVideo(mime)) return@runCatching VideoDecoderSupport.UNSUPPORTED
         val format = Format.Builder().setCodecs(codec).setSampleMimeType(mime).apply {
-            media.optInt("width").takeIf { it > 0 }?.let(::setWidth)
-            media.optInt("height").takeIf { it > 0 }?.let(::setHeight)
-            PlaybackTrackPolicy.frameRate(media.optString("frame_rate").ifBlank { media.optString("frameRate") })
-                ?.let(::setFrameRate)
+            representation.width.takeIf { it > 0 }?.let(::setWidth)
+            representation.height.takeIf { it > 0 }?.let(::setHeight)
+            PlaybackTrackPolicy.frameRate(representation.frameRate)?.let(::setFrameRate)
         }.build()
-        MediaCodecUtil.getDecoderInfos(mime, false, false).any { it.isFormatSupported(activity, format) }
-    }.getOrDefault(false)
+        var support = VideoDecoderSupport.UNSUPPORTED
+        for (decoder in MediaCodecUtil.getDecoderInfos(mime, false, false)) {
+            if (!runCatching { decoder.isFormatSupported(activity, format) }.getOrDefault(false)) continue
+            if (!inspectHardware) return@runCatching VideoDecoderSupport.PLAYABLE
+            if (PlaybackTrackPolicy.isHardwareDecoder(
+                    Build.VERSION.SDK_INT, decoder.name, decoder.hardwareAccelerated, decoder.softwareOnly,
+                )
+            ) return@runCatching VideoDecoderSupport.HARDWARE
+            support = VideoDecoderSupport.PLAYABLE
+        }
+        support
+    }.getOrDefault(VideoDecoderSupport.UNSUPPORTED)
+
+    /** 能力未知的安全音轨交给实际容器和 Media3 解码，避免提前丢失声音。 */
+    private fun audioDecoderSupport(track: SelectedMediaTrack): AudioDecoderSupport {
+        val codec = track.codec
+        val mime = MimeTypes.getMediaMimeType(codec) ?: return AudioDecoderSupport.UNKNOWN
+        if (!MimeTypes.isAudio(mime)) return AudioDecoderSupport.UNSUPPORTED
+        val format = Format.Builder().setCodecs(codec).setSampleMimeType(mime).build()
+        return PlaybackTrackPolicy.audioDecoderSupport(
+            { MediaCodecUtil.getDecoderInfos(mime, false, false) },
+            { it.isFormatSupported(activity, format) },
+        )
+    }
 
     /** 从一条 DASH 轨道读取并去重主备地址，只保留 B 站 HTTPS 媒体域名。 */
     private fun readMediaUrls(media: JSONObject): List<String> {
@@ -2818,10 +3054,10 @@ class NativePlaybackController(
      * 使用同步 `commit`，只有持久化成功后才向 Flutter 报告成功，避免 App 被杀死时设置丢失。
      */
     private fun setMediaCacheCapacity(capacityBytes: Long): Map<String, Any> {
-        requireMediaCacheIdle()
         if (readConfiguredMediaCacheCapacity() == capacityBytes) {
             return readMediaCacheStatus()
         }
+        requireMediaCacheIdle()
         releaseMediaCache()
         val saved = cachePreferences.edit()
             .putLong(CACHE_CAPACITY_PREFERENCE_KEY, capacityBytes)
@@ -2878,14 +3114,27 @@ class NativePlaybackController(
         return urls.getOrElse(index) { urls.first() }
     }
 
-    /** 由请求时固定的 BV/CID 和实际 DASH 表示生成版本化键，不读取可变播放状态。 */
-    private fun playbackCacheKey(sources: PlaybackSources, video: Boolean): String {
+    /** 由 BV/CID、DASH 表示和本次线路生成版本化键。 */
+    private fun playbackCacheKey(sources: PlaybackSources, video: Boolean, selectedUrl: String): String {
         return PlaybackCacheIdentity.key(
             bvid = sources.bvid,
             cid = sources.cid,
             quality = sources.actualQuality,
             video = video,
             representation = if (video) sources.videoRepresentation else sources.audioRepresentation,
+            selectedUrl = selectedUrl,
+        )
+    }
+
+    /** 在准备和清除损坏缓存时按同一规则找到当前的音视频线路。 */
+    private fun currentMediaUrls(sources: PlaybackSources): Pair<String, String> {
+        val selection = PlaybackRecoveryPolicy.candidateAt(
+            attemptIndex = playbackCandidateAttempt,
+            videoCount = sources.videoUrls.size,
+            audioCount = sources.audioUrls.size,
+        )
+        return mediaUrlAt(sources.videoUrls, selection.videoIndex) to mediaUrlAt(
+            sources.audioUrls, if (audioOnly) playbackCandidateAttempt else selection.audioIndex,
         )
     }
 
@@ -2896,17 +3145,22 @@ class NativePlaybackController(
      */
     private fun evictCurrentPlaybackCache(sources: PlaybackSources) {
         val cache = mediaCache ?: return
-        runCatching { cache.removeResource(playbackCacheKey(sources, video = true)) }
-        if (sources.audioUrls.isNotEmpty()) {
-            runCatching { cache.removeResource(playbackCacheKey(sources, video = false)) }
+        val (videoUrl, audioUrl) = currentMediaUrls(sources)
+        if (!audioOnly) {
+            runCatching { cache.removeResource(playbackCacheKey(sources, video = true, videoUrl)) }
+        }
+        if (audioUrl.isNotEmpty()) {
+            runCatching { cache.removeResource(playbackCacheKey(sources, video = false, audioUrl)) }
         }
     }
 
     /** 合并当前候选线路的 DASH 音视频，并按历史位置、倍速和播放状态启动唯一播放器。 */
     private fun prepareMediaSources(sources: PlaybackSources) {
         if (sources.bvid != currentBvid || sources.cid != currentCid) return
+        if (!ensureLoadedCourseSessionCurrent()) return
+        val courseGeneration = sources.diagnostic.sessionGeneration.takeIf { currentCourse != null }
         if (!BilibiliSessionGate.isCurrent(sources.diagnostic.sessionGeneration)) {
-            reportError("登录状态已变化，请重试播放。")
+            reportPlaybackSessionChange()
             return
         }
         val nativePlayer = player ?: return
@@ -2917,14 +3171,7 @@ class NativePlaybackController(
         }
         currentQuality = sources.actualQuality
         availableQualities = sources.qualities
-        val selection = PlaybackRecoveryPolicy.candidateAt(
-            attemptIndex = playbackCandidateAttempt,
-            videoCount = sources.videoUrls.size,
-            audioCount = sources.audioUrls.size,
-        )
-        val videoUrl = mediaUrlAt(sources.videoUrls, selection.videoIndex)
-        val audioUrl = mediaUrlAt(sources.audioUrls,
-            if (audioOnly) playbackCandidateAttempt else selection.audioIndex)
+        val (videoUrl, audioUrl) = currentMediaUrls(sources)
         if (audioOnly && !isSafeMediaUrl(audioUrl)) {
             reportError("当前视频没有可用的独立音轨，暂不能省流收听。")
             return
@@ -2934,11 +3181,13 @@ class NativePlaybackController(
             .setTitle(displayTitle)
             .setArtist(currentOwnerName.ifBlank { "未知 UP 主" })
             .build()
+        val videoCacheKey = playbackCacheKey(sources, video = true, videoUrl)
+        val audioCacheKey = playbackCacheKey(sources, video = false, audioUrl)
         if (!bypassMediaCacheForPlayback && currentCourse == null) {
             val cache = ensureMediaCache()
             pinnedCacheEvictor?.pin(cache, buildSet {
-                if (!audioOnly) add(playbackCacheKey(sources, video = true))
-                if (isSafeMediaUrl(audioUrl)) add(playbackCacheKey(sources, video = false))
+                if (!audioOnly) add(videoCacheKey)
+                if (isSafeMediaUrl(audioUrl)) add(audioCacheKey)
             })
         }
         val sourceFactory = ProgressiveMediaSource.Factory(
@@ -2953,18 +3202,20 @@ class NativePlaybackController(
             sourceFactory.createMediaSource(
                 MediaItem.Builder().setMediaId("$currentBvid:$currentCid:audio")
                     .setUri(audioUrl).setMediaMetadata(mediaMetadata)
-                    .setCustomCacheKey(playbackCacheKey(sources, video = false)).build(),
+                    .setTag(sources.bufferProfile)
+                    .setCustomCacheKey(audioCacheKey).build(),
             )
         } else {
             val videoSource = sourceFactory.createMediaSource(
                 MediaItem.Builder().setMediaId("$currentBvid:$currentCid:$currentQuality")
                     .setUri(videoUrl).setMediaMetadata(mediaMetadata)
-                    .setCustomCacheKey(playbackCacheKey(sources, video = true)).build(),
+                    .setTag(sources.bufferProfile)
+                    .setCustomCacheKey(videoCacheKey).build(),
             )
             if (isSafeMediaUrl(audioUrl)) {
                 val audioSource = sourceFactory.createMediaSource(
                     MediaItem.Builder().setUri(audioUrl)
-                        .setCustomCacheKey(playbackCacheKey(sources, video = false)).build(),
+                        .setCustomCacheKey(audioCacheKey).build(),
                 )
                 MergingMediaSource(videoSource, audioSource)
             } else videoSource
@@ -2973,13 +3224,16 @@ class NativePlaybackController(
         playbackMessage = "正在准备原生播放器…"
         hasRenderedVideoFrame = false
         invalidateLiveFrameTimeline()
+        loadedCourseSessionGeneration = courseGeneration
         nativePlayer.setMediaSource(finalSource)
+        if (courseGeneration != null && loadedCourseSessionGeneration == null) return
         if (pendingStartPositionMs > 0L) {
             nativePlayer.seekTo(pendingStartPositionMs)
         }
         pendingStartPositionMs = 0L
         nativePlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         nativePlayer.prepare()
+        if (courseGeneration != null && loadedCourseSessionGeneration == null) return
         if (resumeAfterPrepare) {
             nativePlayer.play()
         } else {
@@ -3094,6 +3348,52 @@ class NativePlaybackController(
                 "message" to playbackMessage,
             ),
         )
+    }
+
+    /** 登录会话失效时，撤销在线课堂的旧媒体；普通视频沿用原错误处理。 */
+    private fun reportPlaybackSessionChange() {
+        if (currentCourse != null && !localSource) {
+            revokeOnlineCoursePlayback(COURSE_SESSION_CHANGED_MESSAGE)
+        } else {
+            reportError(COURSE_SESSION_CHANGED_MESSAGE)
+        }
+    }
+
+    /** 主线程检查已装载媒体的代次，并按需重新观察 WebView Cookie。 */
+    private fun ensureLoadedCourseSessionCurrent(
+        snapshot: BilibiliCookiePolicy.Snapshot? = null,
+        refreshCookies: Boolean = true,
+    ): Boolean {
+        val generation = loadedCourseSessionGeneration ?: return true
+        val observed = snapshot ?: if (refreshCookies && BilibiliSessionGate.isCurrent(generation)) {
+            readCookieSnapshot()
+        } else null
+        if (observed != null) {
+            nextOnlineCourseCookieCheckMs = SystemClock.elapsedRealtime() + ONLINE_COURSE_COOKIE_CHECK_INTERVAL_MS
+        }
+        if (!CoursePlaybackSourcePolicy.isLoadedSessionInvalid(
+                generation, BilibiliSessionGate.isCurrent(generation), observed,
+            )
+        ) return true
+        revokeOnlineCoursePlayback(COURSE_SESSION_CHANGED_MESSAGE)
+        return false
+    }
+
+    /** 先清除代次标记，再停播并移除媒体，防止同步回调重复撤销。 */
+    private fun stopAndClearMedia() {
+        loadedCourseSessionGeneration = null
+        nextOnlineCourseCookieCheckMs = 0L
+        player?.stop()
+        player?.clearMediaItems()
+    }
+
+    /** 在播放器主线程撤销旧课程，应用和系统媒体会话都失去可继续播放的媒体项。 */
+    private fun revokeOnlineCoursePlayback(message: String) {
+        invalidatePlaybackRequests()
+        latestPlaybackSources = null
+        resumeWhenForeground = false
+        stopAndClearMedia()
+        reportError(message)
     }
 
     /** 将错误状态连同用户能理解的说明发送到 Flutter 播放页面。 */
@@ -3267,8 +3567,7 @@ class NativePlaybackController(
         updateKeepScreenOn(false)
         mediaSession?.release()
         mediaSession = null
-        player?.stop()
-        player?.clearMediaItems()
+        stopAndClearMedia()
         player?.release()
         player = null
         mediaCache?.let { cache -> pinnedCacheEvictor?.pin(cache, emptySet()) }
@@ -3278,6 +3577,7 @@ class NativePlaybackController(
         textureEntry = null
         currentBvid = ""
         currentCourse = null
+        courseMediaForbiddenRefreshUsed = false
         ordinaryApiUserAgentAllowed = false
         ordinaryApiUserAgent = null
         currentCid = 0L
@@ -3402,19 +3702,18 @@ class NativePlaybackController(
         private const val NETWORK_TIMEOUT_MS = 15_000
         private const val MEDIA_CONNECT_TIMEOUT_MS = 20_000
         private const val MEDIA_READ_TIMEOUT_MS = 25_000
-        private const val MEDIA_MINIMUM_RETRY_COUNT = 6
+        private const val DASH_CANDIDATE_MAX_AGE_MS = 10 * 60_000L
         private const val MAX_PLAYBACK_DATA_REFRESH_COUNT = 2
+        private const val ONLINE_COURSE_COOKIE_CHECK_INTERVAL_MS = 5_000L
+        private const val COURSE_SESSION_CHANGED_MESSAGE = "登录状态已变化，请重试播放。"
         /** 只检查有限层级的 cause 链，避免异常链异常循环影响播放器错误处理。 */
         private const val MAX_PLAYBACK_ERROR_CAUSE_DEPTH = 8
-        /** 这些状态明确表示当前媒体地址不可继续使用，应直接刷新 playurl。 */
-        private const val HTTP_STATUS_FORBIDDEN = 403
-        private const val HTTP_STATUS_NOT_FOUND = 404
-        private const val HTTP_STATUS_GONE = 410
         private const val BACKUP_SOURCE_RETRY_DELAY_MS = 450L
         private const val DEFAULT_TEXTURE_WIDTH = 1280
         private const val DEFAULT_TEXTURE_HEIGHT = 720
         private const val DEFAULT_QUALITY = 64
         private const val DASH_FEATURE_FLAG = 16
+        private const val DASH_AV1_FEATURE_FLAGS = DASH_FEATURE_FLAG or 2048
         private const val DEFAULT_PLAYBACK_SPEED = 1.0f
         private const val DEFAULT_VIDEO_ASPECT_RATIO = 16f / 9f
         private const val MIN_SCREEN_BRIGHTNESS = 0.01f

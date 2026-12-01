@@ -1,13 +1,56 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:workmanager/workmanager.dart';
 import 'package:focubili/models/subscription.dart';
+import 'package:focubili/services/bilibili_public_content_service.dart';
+import 'package:focubili/services/device_status_service.dart';
+import 'package:focubili/services/subscription_background_service.dart';
 import 'package:focubili/services/subscription_service.dart';
 import 'package:focubili/services/subscription_snapshot_store.dart';
 
 import 'subscription_service_test.dart' show Content, item, source;
+
+class _NetworkStatus extends Fake implements DeviceStatusService {
+  DeviceNetworkStatus status = const DeviceNetworkStatus(
+    type: DeviceNetworkType.wifi,
+  );
+
+  /// Supplies the current synthetic network state to the worker.
+  @override
+  Future<DeviceNetworkStatus> loadNetworkStatus() async => status;
+}
+
+class _WorkmanagerPlatform extends WorkmanagerPlatform {
+  final requests = <(NetworkType?, ExistingPeriodicWorkPolicy?, Object?)>[];
+
+  /// Records constraints and generation at the Android scheduler boundary.
+  @override
+  Future<void> registerPeriodicTask(
+    String uniqueName,
+    String taskName, {
+    Duration? frequency,
+    Duration? flexInterval,
+    Map<String, dynamic>? inputData,
+    Duration? initialDelay,
+    Constraints? constraints,
+    ExistingPeriodicWorkPolicy? existingWorkPolicy,
+    BackoffPolicy? backoffPolicy,
+    Duration? backoffPolicyDelay,
+    String? tag,
+    ForegroundServiceConfig? foregroundServiceConfig,
+  }) async {
+    requests.add((
+      constraints?.networkType,
+      existingWorkPolicy,
+      inputData?['generation'],
+    ));
+  }
+}
 
 /// Simulates the atomic-store mutation contract, including commit failure.
 /// Android integration tests exercise the real sqflite backend separately.
@@ -77,11 +120,14 @@ void main() {
   late Content content;
   final scheduled = <(bool, int)>[];
   var now = DateTime(2026, 10, 5);
-  Future<SubscriptionService> create() async {
+
+  /// Creates a service using the same snapshot across foreground and worker runs.
+  Future<SubscriptionService> create({DeviceStatusService? network}) async {
     final service = SubscriptionService(
       snapshotStore: store,
       contentService: content,
       clock: () => now,
+      deviceStatusService: network,
       backgroundScheduler: (enabled, generation) async {
         scheduled.add((enabled, generation));
       },
@@ -112,6 +158,224 @@ void main() {
     now = now.add(const Duration(hours: 2));
     return ui;
   }
+
+  test(
+    'Android schedule uses unmetered with the update policy when opted in',
+    () async {
+      final original = WorkmanagerPlatform.instance;
+      final platform = _WorkmanagerPlatform();
+      WorkmanagerPlatform.instance = platform;
+      addTearDown(() => WorkmanagerPlatform.instance = original);
+      await SubscriptionBackgroundScheduler.configure(true, 1);
+      await SubscriptionBackgroundScheduler.configure(
+        true,
+        2,
+        wifiOnlyBackgroundRefresh: true,
+      );
+      expect(platform.requests, [
+        (NetworkType.connected, ExistingPeriodicWorkPolicy.update, 1),
+        (NetworkType.unmetered, ExistingPeriodicWorkPolicy.update, 2),
+      ]);
+    },
+  );
+
+  test(
+    'worker rechecks persisted unmetered policy before requesting pages',
+    () async {
+      final ui = await baseline();
+      final previousGeneration = store.generation;
+      await ui.setWifiOnlyBackgroundRefresh(true);
+      expect(store.generation, greaterThan(previousGeneration));
+      expect(
+        (await ui.exportPreferenceFlags())['wifiOnlyBackgroundRefresh'],
+        isTrue,
+      );
+      final network = _NetworkStatus();
+      final worker = await create(network: network);
+      expect(worker.wifiOnlyBackgroundRefresh, isTrue);
+      final calls = content.calls.length;
+      await worker.runBackgroundCheck(store.generation);
+      expect(content.calls.length, calls);
+      network.status = DeviceNetworkStatus.fromLegacyType(
+        DeviceNetworkType.mobile,
+      );
+      await worker.runBackgroundCheck(store.generation);
+      expect(content.calls.length, calls);
+      network.status = const DeviceNetworkStatus(
+        type: DeviceNetworkType.ethernet,
+        metered: DeviceNetworkMeteredStatus.unmetered,
+      );
+      await worker.runBackgroundCheck(previousGeneration);
+      expect(content.calls.length, calls);
+      await worker.runBackgroundCheck(store.generation);
+      expect(content.calls.length, greaterThan(calls));
+    },
+  );
+
+  test(
+    'iOS worker preserves page progress when Wi-Fi becomes metered',
+    () async {
+      final ui = await baseline();
+      await ui.setNotificationsEnabled(false);
+      await ui.setWifiOnlyBackgroundRefresh(true);
+      final generation = store.generation;
+      final network = _NetworkStatus()
+        ..status = const DeviceNetworkStatus(
+          type: DeviceNetworkType.wifi,
+          metered: DeviceNetworkMeteredStatus.unmetered,
+        );
+      content.pages[1] = [
+        [item('first'), item('old')],
+        [item('second')],
+      ];
+      content.calls.clear();
+      content.onPageServed = (_, page) {
+        if (page == 1) {
+          network.status = DeviceNetworkStatus.fromLegacyType(
+            DeviceNetworkType.mobile,
+          );
+        }
+      };
+
+      const channel = MethodChannel('focubili/test/subscription_worker');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final completions = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'ready') {
+          return {'runId': 'network-switch', 'generation': generation};
+        }
+        completions.add(call.arguments);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await runAppleSubscriptionWorker(
+        channel: channel,
+        createService: () => SubscriptionService(
+          snapshotStore: store,
+          contentService: content,
+          clock: () => now,
+          deviceStatusService: network,
+          backgroundScheduler: (_, _) async {},
+        ),
+      );
+
+      expect(content.calls, ['1:1']);
+      expect(completions, [
+        {'runId': 'network-switch', 'success': true},
+      ]);
+      await ui.reload();
+      final checkpoint = ui.checkpoint(source(1).key)!;
+      expect(checkpoint.nextPage, 2);
+      expect(ui.feed.map((entry) => entry.bvid), contains('first'));
+      expect(checkpoint.error, isNull);
+      expect(checkpoint.retryAt, isNull);
+      expect(checkpoint.failures, 0);
+      expect(checkpoint.scanHadFailure, isFalse);
+      expect((jsonDecode(store.value!) as Map)['riskControlUntil'], isNull);
+    },
+  );
+
+  test(
+    'worker defers an in-flight socket failure and resumes without backoff',
+    () async {
+      final ui = await baseline();
+      await ui.setWifiOnlyBackgroundRefresh(true);
+      final generation = store.generation;
+      const wifi = DeviceNetworkStatus(
+        type: DeviceNetworkType.wifi,
+        metered: DeviceNetworkMeteredStatus.unmetered,
+      );
+      final network = _NetworkStatus()..status = wifi;
+      final worker = await create(network: network);
+      content.pages[1] = [
+        [item('first'), item('old')],
+        [item('second')],
+        [item('third')],
+      ];
+      content.calls.clear();
+      // Page 2 has passed the Wi-Fi gate by the time its request fails.
+      content.failure = (_, page) {
+        if (page != 2) return null;
+        network.status = DeviceNetworkStatus.fromLegacyType(
+          DeviceNetworkType.mobile,
+        );
+        return const SocketException('connection lost on network switch');
+      };
+
+      await worker.runBackgroundCheck(generation);
+
+      expect(content.calls, ['1:1', '1:2']);
+      final checkpoint = worker.checkpoint(source(1).key)!;
+      expect(checkpoint.nextPage, 2);
+      expect(worker.backgroundStatus, contains('已暂停后台检查'));
+      expect(checkpoint.failures, 0);
+      expect(checkpoint.retryAt, isNull);
+      expect(checkpoint.error, isNull);
+      expect(checkpoint.scanHadFailure, isFalse);
+      expect((jsonDecode(store.value!) as Map)['riskControlUntil'], isNull);
+
+      network.status = wifi;
+      content.failure = null;
+      content.calls.clear();
+      await worker.runBackgroundCheck(generation);
+
+      expect(content.calls, ['1:1', '1:2', '1:3']);
+      expect(worker.backgroundStatus, '后台检查完成');
+    },
+  );
+
+  test(
+    'worker defers a nav socket failure but backs off on malformed or denied nav responses',
+    () async {
+      String? response;
+      final ui = await baseline();
+      await ui.setWifiOnlyBackgroundRefresh(true);
+      final generation = store.generation;
+      const wifi = DeviceNetworkStatus(
+        type: DeviceNetworkType.wifi,
+        metered: DeviceNetworkMeteredStatus.unmetered,
+      );
+      final network = _NetworkStatus()..status = wifi;
+      final worker = SubscriptionService(
+        snapshotStore: store,
+        contentService: BilibiliHttpPublicContentService(
+          // 切网时通过真实公开内容客户端触发 nav 的异常包装。
+          requestJson: (endpoint) async {
+            expect(endpoint.path, '/x/web-interface/nav');
+            network.status = DeviceNetworkStatus.fromLegacyType(
+              DeviceNetworkType.mobile,
+            );
+            return switch (response) {
+              null => throw const SocketException('network changed during nav'),
+              final payload => payload,
+            };
+          },
+        ),
+        clock: () => now,
+        deviceStatusService: network,
+        backgroundScheduler: (_, _) async {},
+      );
+      addTearDown(worker.dispose);
+      await worker.initialize();
+
+      for (final payload in [null, '{invalid', '{"code":-400}']) {
+        response = payload;
+        network.status = wifi;
+        await worker.runBackgroundCheck(generation);
+        final checkpoint = worker.checkpoint(source(1).key)!;
+        expect(checkpoint.failures, payload == null ? 0 : greaterThan(0));
+        if (payload == null) {
+          expect(checkpoint.retryAt, isNull);
+          expect(worker.backgroundStatus, contains('已暂停后台检查'));
+        } else {
+          expect(checkpoint.retryAt, isNotNull);
+          now = checkpoint.retryAt!.add(const Duration(minutes: 1));
+        }
+      }
+    },
+  );
 
   test(
     'default off, migration preserves old JSON and missing image fields',
