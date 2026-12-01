@@ -504,7 +504,7 @@ void main() {
     interaction.pending = null;
     await tester.tap(button);
     await tester.pumpAndSettle();
-    expect(find.text('取消关注'), findsOneWidget);
+    expect(find.text('已关注'), findsOneWidget);
     expect(interaction.writeRequests, 2);
   });
   testWidgets('点一次直接订阅，成功提示自动消失，不修改系统通知开关', (tester) async {

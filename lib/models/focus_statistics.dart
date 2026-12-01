@@ -32,6 +32,8 @@ class FocusStatisticsSnapshot {
     required this.linkedVideoCount,
     required this.interruptionCount,
     required this.dailyTrend,
+    this.freeCompletedCount = 0,
+    this.freeEndedEarlyCount = 0,
   });
 
   final FocusStatisticsRange range;
@@ -45,13 +47,23 @@ class FocusStatisticsSnapshot {
   final int linkedVideoCount;
   final int interruptionCount;
   final List<FocusDailyStatistic> dailyTrend;
+  final int freeCompletedCount;
+  final int freeEndedEarlyCount;
 
   /// 返回当前范围内已经结束的专注总次数。
   int get sessionCount => completedCount + endedEarlyCount;
 
-  /// 返回 0 到 1 之间的按时完成比例，没有结束记录时为零。
-  double get completionRate =>
-      sessionCount == 0 ? 0 : (completedCount / sessionCount).clamp(0.0, 1.0);
+  /// 返回有计划的会话按时完成比例，无计划会话不参与计算。
+  double get completionRate {
+    final plannedCount =
+        sessionCount - freeCompletedCount - freeEndedEarlyCount;
+    return plannedCount == 0
+        ? 0
+        : ((completedCount - freeCompletedCount) / plannedCount).clamp(
+            0.0,
+            1.0,
+          );
+  }
 }
 
 /// 将本机专注记录转换为看板需要的汇总指标和逐日趋势。
@@ -88,6 +100,8 @@ abstract final class FocusStatisticsCalculator {
     int longestMilliseconds = 0;
     int completedCount = 0;
     int endedEarlyCount = 0;
+    int freeCompletedCount = 0;
+    int freeEndedEarlyCount = 0;
     int linkedVideoCount = 0;
     int interruptionCount = 0;
     final Map<DateTime, _MutableDailyStatistic> daily =
@@ -105,8 +119,10 @@ abstract final class FocusStatisticsCalculator {
       }
       if (session.status == FocusSessionStatus.completed) {
         completedCount += 1;
+        if (session.mode == FocusSessionMode.free) freeCompletedCount++;
       } else if (session.status == FocusSessionStatus.endedEarly) {
         endedEarlyCount += 1;
+        if (session.mode == FocusSessionMode.free) freeEndedEarlyCount++;
       }
       if (session.sourceBvid?.isNotEmpty == true) {
         linkedVideoCount += 1;
@@ -177,6 +193,8 @@ abstract final class FocusStatisticsCalculator {
       linkedVideoCount: linkedVideoCount,
       interruptionCount: interruptionCount,
       dailyTrend: List<FocusDailyStatistic>.unmodifiable(trend),
+      freeCompletedCount: freeCompletedCount,
+      freeEndedEarlyCount: freeEndedEarlyCount,
     );
   }
 

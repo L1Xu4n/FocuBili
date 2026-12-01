@@ -3,7 +3,7 @@ set -euo pipefail
 umask 022
 version="$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+)\+.*/\1/p' pubspec.yaml)"
 if test -n "${FOCUBILI_PACKAGE_VERSION:-}"; then
-  [[ "$FOCUBILI_PACKAGE_VERSION" =~ ^1\.9\.[0-9]+~beta\.[1-9][0-9]*\+[1-9][0-9]*$ ]]
+  [[ "$FOCUBILI_PACKAGE_VERSION" =~ ^(1\.9|2\.0)\.[0-9]+~beta\.[1-9][0-9]*\+[1-9][0-9]*$ ]]
   version="$FOCUBILI_PACKAGE_VERSION"
 fi
 test -n "$version"

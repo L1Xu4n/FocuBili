@@ -203,9 +203,7 @@ Future<bool> _ensureExactAlarmPermission(
     context: context,
     builder: (BuildContext dialogContext) => AlertDialog(
       title: const Text('需要“闹钟和提醒”权限'),
-      content: const Text(
-        '允许焦点哔哩设置精确闹钟后，即使你清理应用后台，Android 仍能在所选时间唤醒并发送提醒。系统强制停止应用后，任何应用都无法继续提醒。',
-      ),
+      content: const Text('允许设置精确闹钟后，应用退到后台也能按时唤醒提醒。'),
       actions: <Widget>[
         TextButton(
           // 暂不开启函数放弃本次系统提醒，但保留已经记录的专注打断原因。

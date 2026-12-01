@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../core/layout/adaptive_page_frame.dart';
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/drag_selection_region.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../common/video_batch_actions.dart';
 import '../common/video_list_selection.dart';
 import '../common/video_save_destination_dialog.dart';
@@ -249,7 +251,7 @@ class _UserProfilePageState extends State<UserProfilePage>
     }
   }
 
-  /// 关注或取消关注当前 UP 主，并在写操作成功后更新按钮文字。
+  /// 关注或取消关注当前 UP 主，成功后更新按钮状态并显示操作反馈。
   Future<void> _toggleFollowing() async {
     if (_followBusy || widget.mid <= 0) {
       return;
@@ -263,7 +265,7 @@ class _UserProfilePageState extends State<UserProfilePage>
       );
       if (mounted) {
         setState(() => _isFollowing = !following);
-        _showMessage(following ? '已取消关注' : '已关注');
+        _showMessage(following ? '已取消关注' : '已关注该 UP 主');
       }
     } on Object catch (error) {
       if (mounted) {
@@ -573,11 +575,12 @@ class _UserProfilePageState extends State<UserProfilePage>
 
   /// 创建投稿专用的紧凑数量、搜索框和排序菜单，给视频列表留出更多首屏空间。
   Widget _buildVideoToolbar() {
+    final tokens = V7ThemeTokens.of(context);
     final count = Text(
       '共${_totalCount > 0 ? _totalCount : _items.length}投稿',
-      style: Theme.of(
-        context,
-      ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+      style: v7TabularFiguresStyle(
+        Theme.of(context).textTheme.titleSmall,
+      ).copyWith(color: tokens.textSecondary, fontWeight: FontWeight.w600),
     );
     final controls = <Widget>[
       if (!_selection.active)
@@ -604,8 +607,12 @@ class _UserProfilePageState extends State<UserProfilePage>
           for (final order in CreatorVideoOrder.values)
             PopupMenuItem(value: order, child: Text(_videoOrderLabel(order))),
         ],
-        child: Padding(
-          padding: const EdgeInsets.all(8),
+        child: Ink(
+          decoration: ShapeDecoration(
+            shape: const StadiumBorder(),
+            color: tokens.surfaceSubtle,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1209,65 +1216,55 @@ class _UserProfilePageState extends State<UserProfilePage>
       (_formatCount(profile.followingCount), '关注'),
       (_formatCount(profile.likeCount), '获赞'),
     ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final scale = MediaQuery.textScalerOf(context).scale(20) / 20;
-        if (constraints.maxWidth / scale < 190) {
-          return Column(
-            children: [
-              for (final item in items)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.$2,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                    Text(
-                      item.$1,
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-            ],
-          );
-        }
-        return Row(
-          children: [
-            for (final item in items)
-              Expanded(child: _buildStatItem(item.$1, item.$2)),
-          ],
-        );
-      },
+    return Row(
+      children: [
+        for (final item in items)
+          Expanded(child: _buildStatItem(item.$1, item.$2)),
+      ],
     );
   }
 
   /// 创建单个主页统计数字和文字标签。
   Widget _buildStatItem(String value, String label) {
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Text(
-          value,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: v7TabularFiguresStyle(
+                theme.textTheme.titleMedium,
+              ).copyWith(color: tokens.text, fontWeight: FontWeight.w700),
+            ),
+          ),
         ),
         const SizedBox(height: 2),
-        Text(label, style: Theme.of(context).textTheme.bodySmall),
+        Text(
+          label,
+          style: theme.textTheme.bodySmall?.copyWith(color: tokens.textMuted),
+        ),
       ],
     );
   }
 
   /// 关注操作与资料内容栏等宽，保留忙碌和错误处理。
   Widget _buildFollowButton() {
+    final tokens = V7ThemeTokens.of(context);
+    final following = _isFollowing == true;
     return SizedBox(
       width: double.infinity,
       child: FilledButton.tonalIcon(
         key: const Key('creator-follow-button'),
-        style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 48),
+          backgroundColor: following ? tokens.surfaceSubtle : tokens.buttonFill,
+          foregroundColor: following ? tokens.textSecondary : tokens.onAccent,
+        ),
         onPressed: _followBusy ? null : () => unawaited(_toggleFollowing()),
         icon: _followBusy
             ? const SizedBox.square(
@@ -1275,48 +1272,63 @@ class _UserProfilePageState extends State<UserProfilePage>
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             : Icon(
-                _isFollowing == true
+                following
                     ? Icons.check_rounded
                     : Icons.person_add_alt_1_rounded,
               ),
         label: Text(
           _followBusy
               ? '处理中…'
-              : _isFollowing == true
-              ? '取消关注'
+              : following
+              ? '已关注'
               : '关注',
+          semanticsLabel: following && !_followBusy ? '已关注，取消关注' : null,
         ),
       ),
     );
   }
 
-  Widget _buildSubscriptionButton() => FocusSubscriptionButton(
-    addDirectly: true,
-    service: widget.subscriptionService,
-    source: SubscriptionSource(
-      kind: SubscriptionKind.creator,
-      mid: widget.mid,
-      name: _profile?.name ?? widget.initialName,
-      imageUrl: _profileAvatarUrl,
-      token: DateTime.now().microsecondsSinceEpoch.toString(),
-    ),
-  );
+  /// Binds the profile's real source to the independent focus subscription action.
+  Widget _buildSubscriptionButton({required bool showLabel}) =>
+      FocusSubscriptionButton(
+        addDirectly: true,
+        showLabel: showLabel,
+        service: widget.subscriptionService,
+        source: SubscriptionSource(
+          kind: SubscriptionKind.creator,
+          mid: widget.mid,
+          name: _profile?.name ?? widget.initialName,
+          imageUrl: _profileAvatarUrl,
+          token: DateTime.now().microsecondsSinceEpoch.toString(),
+        ),
+      );
 
-  Widget _buildSearchField() => TextField(
-    key: const Key('creator-video-search'),
-    controller: _videoSearchController,
-    autofocus: true,
-    textInputAction: TextInputAction.search,
-    onSubmitted: _submitVideoSearch,
-    decoration: InputDecoration(
-      hintText: '搜索该 UP 主的投稿',
-      isDense: true,
-      suffixIcon: IconButton(
-        onPressed: _submitVideoSearch,
-        icon: const Icon(Icons.arrow_forward_rounded),
-        tooltip: '提交投稿搜索',
+  /// Shows the submission field in the app bar only while search is expanded.
+  Widget _buildSearchField() => V7CeramicCard(
+    highlight: false,
+    child: TextField(
+      key: const Key('creator-video-search'),
+      controller: _videoSearchController,
+      autofocus: true,
+      textInputAction: TextInputAction.search,
+      onSubmitted: _submitVideoSearch,
+      decoration: InputDecoration(
+        hintText: '搜索该 UP 主的投稿',
+        isDense: true,
+        suffixIcon: IconButton(
+          onPressed: _submitVideoSearch,
+          icon: const Icon(Icons.arrow_forward_rounded),
+          tooltip: '提交投稿搜索',
+        ),
+        filled: false,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 10,
+        ),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
       ),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
     ),
   );
 
@@ -1326,50 +1338,70 @@ class _UserProfilePageState extends State<UserProfilePage>
     required String officialDescription,
     required String sign,
   }) {
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final verificationText = dark
+        ? const Color(0xFF9ABFFF)
+        : const Color(0xFF2458B6);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-              ),
-            ),
-            _buildSubscriptionButton(),
-          ],
+        Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: tokens.text,
+            fontWeight: FontWeight.w700,
+          ),
         ),
-        Text('UID：${widget.mid}', style: Theme.of(context).textTheme.bodySmall),
+        Text(
+          'UID：${widget.mid}',
+          style: v7TabularFiguresStyle(
+            theme.textTheme.bodySmall,
+          ).copyWith(color: tokens.textMuted),
+        ),
         if (officialDescription.isNotEmpty) ...<Widget>[
           const SizedBox(height: 5),
-          Row(
-            key: const Key('creator-certification'),
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Icon(
-                Icons.verified_rounded,
-                size: 17,
-                color: Theme.of(context).colorScheme.primary,
+          Tooltip(
+            message: '认证：$officialDescription',
+            excludeFromSemantics: true,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: dark ? const Color(0x294886F5) : const Color(0xFFEAF2FF),
+                borderRadius: BorderRadius.circular(99),
               ),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  '认证：$officialDescription',
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                child: Row(
+                  key: const Key('creator-certification'),
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.verified_rounded,
+                      size: 14,
+                      color: verificationText,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '认证：$officialDescription',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: verificationText,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ],
         if (sign.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
           _buildExpandableProfileSign(sign),
         ],
         if (_profileError != null) ...<Widget>[
@@ -1414,6 +1446,15 @@ class _UserProfilePageState extends State<UserProfilePage>
     );
   }
 
+  /// Gives following and focus subscription separate targets on the same row.
+  Widget _buildProfileActions({required bool showSubscriptionLabel}) => Row(
+    children: [
+      Expanded(child: _buildFollowButton()),
+      const SizedBox(width: 8),
+      _buildSubscriptionButton(showLabel: showSubscriptionLabel),
+    ],
+  );
+
   /// 创建可随 Sliver 收起的响应式资料头，宽屏横向展开、手机保持紧凑纵向结构。
   Widget _buildProfileHeader() {
     final CreatorProfile? profile = _profile;
@@ -1439,107 +1480,80 @@ class _UserProfilePageState extends State<UserProfilePage>
         );
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final bool useWideHeader = constraints.maxWidth >= 900;
-        final bool stackStats =
-            constraints.maxWidth /
-                MediaQuery.textScalerOf(context).scale(14) *
-                14 <
-            260;
+        final bool stackStats = (constraints.maxWidth - 52) / scale < 225;
+        final avatarSize = useWideHeader ? 76.0 : 58.0;
+        final avatar = ClipOval(
+          child: _buildImage(
+            avatarUrl,
+            variant: BilibiliImageVariant.avatar,
+            width: avatarSize,
+            height: avatarSize,
+            fit: BoxFit.cover,
+            placeholderIcon: Icons.person_rounded,
+          ),
+        );
+        final stats = _buildProfileStatsPanel(
+          displayProfile,
+          showLoading: profile == null && _loadingProfile,
+        );
+        final description = _buildProfileDescription(
+          name: name,
+          officialDescription: officialDescription,
+          sign: sign,
+        );
+        final actions = _buildProfileActions(
+          showSubscriptionLabel:
+              (useWideHeader ? 310 : constraints.maxWidth - 52) / scale >= 225,
+        );
         return Padding(
           key: const Key('creator-profile-header'),
-          padding: const EdgeInsets.fromLTRB(18, 8, 18, 10),
-          child: useWideHeader
-              ? Row(
-                  key: const Key('creator-profile-wide-header'),
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: <Widget>[
-                    ClipOval(
-                      child: _buildImage(
-                        avatarUrl,
-                        variant: BilibiliImageVariant.avatar,
-                        width: 96,
-                        height: 96,
-                        fit: BoxFit.cover,
-                        placeholderIcon: Icons.person_rounded,
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildProfileDescription(
-                            name: name,
-                            officialDescription: officialDescription,
-                            sign: sign,
-                          ),
-                          const SizedBox(height: 10),
-                          _buildFollowButton(),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    SizedBox(
-                      key: const Key('creator-profile-wide-stats'),
-                      width: 320,
-                      child: _buildProfileStatsPanel(
-                        displayProfile,
-                        showLoading: profile == null && _loadingProfile,
-                      ),
-                    ),
-                  ],
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Flex(
-                      direction: stackStats ? Axis.vertical : Axis.horizontal,
-                      crossAxisAlignment: stackStats
-                          ? CrossAxisAlignment.stretch
-                          : CrossAxisAlignment.center,
-                      children: <Widget>[
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: ClipOval(
-                            child: _buildImage(
-                              avatarUrl,
-                              variant: BilibiliImageVariant.avatar,
-                              width: 82,
-                              height: 82,
-                              fit: BoxFit.cover,
-                              placeholderIcon: Icons.person_rounded,
-                            ),
-                          ),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          child: V7CeramicCard(
+            highlight: false,
+            radius: 18,
+            padding: EdgeInsets.all(useWideHeader ? 18 : 14),
+            child: useWideHeader
+                ? Row(
+                    key: const Key('creator-profile-wide-header'),
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      avatar,
+                      const SizedBox(width: 18),
+                      Expanded(child: description),
+                      const SizedBox(width: 18),
+                      SizedBox(
+                        key: const Key('creator-profile-wide-stats'),
+                        width: 310,
+                        child: Column(
+                          children: [stats, const SizedBox(height: 8), actions],
                         ),
-                        SizedBox(
-                          width: stackStats ? 0 : 14,
-                          height: stackStats ? 12 : 0,
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      if (stackStats) ...[
+                        avatar,
+                        const SizedBox(height: 8),
+                        stats,
+                      ] else
+                        Row(
+                          children: [
+                            avatar,
+                            const SizedBox(width: 12),
+                            Expanded(child: stats),
+                          ],
                         ),
-                        Flexible(
-                          flex: stackStats ? 0 : 1,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _buildProfileStatsPanel(
-                                displayProfile,
-                                showLoading: profile == null && _loadingProfile,
-                              ),
-                              const SizedBox(height: 8),
-                              _buildFollowButton(),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _buildProfileDescription(
-                      name: name,
-                      officialDescription: officialDescription,
-                      sign: sign,
-                    ),
-                  ],
-                ),
+                      const SizedBox(height: 6),
+                      actions,
+                      const SizedBox(height: 10),
+                      description,
+                    ],
+                  ),
+          ),
         );
       },
     );
@@ -1547,8 +1561,9 @@ class _UserProfilePageState extends State<UserProfilePage>
 
   /// 创建最多两行的 UP 简介；真实溢出时提供展开和收起，不再静默隐藏后半段。
   Widget _buildExpandableProfileSign(String sign) {
-    final TextStyle style =
-        Theme.of(context).textTheme.bodySmall ?? const TextStyle();
+    final tokens = V7ThemeTokens.of(context);
+    final style = (Theme.of(context).textTheme.bodySmall ?? const TextStyle())
+        .copyWith(color: tokens.textSecondary, height: 1.4);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final TextPainter painter = TextPainter(
@@ -1558,6 +1573,7 @@ class _UserProfilePageState extends State<UserProfilePage>
           maxLines: 2,
         )..layout(maxWidth: constraints.maxWidth);
         final bool exceedsTwoLines = painter.didExceedMaxLines;
+        painter.dispose();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -1576,6 +1592,7 @@ class _UserProfilePageState extends State<UserProfilePage>
                 style: TextButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   minimumSize: const Size(0, 30),
+                  foregroundColor: tokens.accentText,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 onPressed: () => setState(
@@ -1679,8 +1696,12 @@ class _UserProfilePageState extends State<UserProfilePage>
             ? thumbnailWidth * 9 / 16
             : (thumbnailWidth * 9 / 16).clamp(64, 112).toDouble();
         final colors = Theme.of(context).colorScheme;
-        final onSurfaceVariant = colors.onSurfaceVariant;
-        return Material(
+        final tokens = V7ThemeTokens.of(context);
+        final onSurfaceVariant = tokens.textSecondary;
+        final metricStyle = v7TabularFiguresStyle(
+          Theme.of(context).textTheme.bodySmall,
+        ).copyWith(color: onSurfaceVariant);
+        final row = Material(
           color: selected
               ? colors.primary.withValues(
                   alpha: colors.brightness == Brightness.dark ? .14 : .08,
@@ -1713,7 +1734,7 @@ class _UserProfilePageState extends State<UserProfilePage>
             child: Padding(
               padding: selecting
                   ? const EdgeInsets.all(selectionInset)
-                  : EdgeInsets.zero,
+                  : const EdgeInsets.all(6),
               child: IntrinsicHeight(
                 child: Row(
                   crossAxisAlignment: selecting
@@ -1779,9 +1800,11 @@ class _UserProfilePageState extends State<UserProfilePage>
                                 ),
                                 child: Text(
                                   _formatDuration(item.duration),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
+                                  style: v7TabularFiguresStyle(
+                                    const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1812,7 +1835,8 @@ class _UserProfilePageState extends State<UserProfilePage>
                             item.title,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
+                              color: tokens.text,
                               fontWeight: FontWeight.w600,
                               height: 1.25,
                             ),
@@ -1821,7 +1845,7 @@ class _UserProfilePageState extends State<UserProfilePage>
                           Text(
                             _formatDate(item.publishedAt),
                             maxLines: 1,
-                            style: Theme.of(context).textTheme.bodySmall,
+                            style: metricStyle,
                           ),
                           const SizedBox(height: 3),
                           Row(
@@ -1840,9 +1864,7 @@ class _UserProfilePageState extends State<UserProfilePage>
                                       const SizedBox(width: 3),
                                       Text(
                                         _formatCount(item.stats.viewCount),
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.bodySmall,
+                                        style: metricStyle,
                                       ),
                                       const SizedBox(width: 10),
                                       Icon(
@@ -1853,9 +1875,7 @@ class _UserProfilePageState extends State<UserProfilePage>
                                       const SizedBox(width: 3),
                                       Text(
                                         _formatCount(item.stats.danmakuCount),
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.bodySmall,
+                                        style: metricStyle,
                                       ),
                                     ],
                                   ),
@@ -1928,121 +1948,117 @@ class _UserProfilePageState extends State<UserProfilePage>
             ),
           ),
         );
+        return V7CeramicCard(highlight: false, child: row);
       },
     );
   }
 
   /// 创建只读专栏摘要卡片；当前不伪装尚未实现的站内文章阅读器。
   Widget _buildArticleCard(CreatorArticle item) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            if (item.coverUrl.isNotEmpty) ...<Widget>[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: _buildImage(
-                  item.coverUrl,
-                  width: 116,
-                  height: 78,
-                  fit: BoxFit.cover,
-                ),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  if (item.summary.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 6),
-                    Text(
-                      item.summary,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                  const SizedBox(height: 6),
-                  Text(
-                    '${_formatDate(item.publishedAt)} · ${_formatCount(item.viewCount)}阅读',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
+    return V7CeramicCard(
+      highlight: false,
+      padding: const EdgeInsets.all(12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (item.coverUrl.isNotEmpty) ...<Widget>[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: _buildImage(
+                item.coverUrl,
+                width: 116,
+                height: 78,
+                fit: BoxFit.cover,
               ),
             ),
+            const SizedBox(width: 12),
           ],
-        ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                if (item.summary.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    item.summary,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+                const SizedBox(height: 6),
+                Text(
+                  '${_formatDate(item.publishedAt)} · ${_formatCount(item.viewCount)}阅读',
+                  style: v7TabularFiguresStyle(
+                    Theme.of(context).textTheme.bodySmall,
+                  ).copyWith(color: V7ThemeTokens.of(context).textMuted),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
   /// 创建 UGC 合集卡片，明确显示其中是多支独立视频。
   Widget _buildCollectionCard(CreatorCollection item) {
-    return Card(
+    return V7CeramicCard(
       key: Key('creator-collection-${item.id}'),
-      clipBehavior: Clip.antiAlias,
-      margin: EdgeInsets.zero,
-      child: InkWell(
-        // 合集卡点击函数进入独立合集详情页。
-        onTap: () => unawaited(_openCollection(item)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  _buildImage(
-                    item.coverUrl,
-                    width: double.infinity,
-                    height: double.infinity,
-                    fit: BoxFit.cover,
-                    placeholderIcon: Icons.collections_bookmark_outlined,
-                  ),
-                  Align(
-                    alignment: Alignment.bottomLeft,
-                    child: Container(
-                      margin: const EdgeInsets.all(6),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '${item.totalCount} 支视频',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                        ),
+      highlight: false,
+      onTap: () => unawaited(_openCollection(item)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                _buildImage(
+                  item.coverUrl,
+                  width: double.infinity,
+                  height: double.infinity,
+                  fit: BoxFit.cover,
+                  placeholderIcon: Icons.collections_bookmark_outlined,
+                ),
+                Align(
+                  alignment: Alignment.bottomLeft,
+                  child: Container(
+                    margin: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${item.totalCount} 支视频',
+                      style: v7TabularFiguresStyle(
+                        const TextStyle(color: Colors.white, fontSize: 11),
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Text(
-                item.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: Text(
+              item.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -2223,6 +2239,9 @@ class _UserProfilePageState extends State<UserProfilePage>
   /// 创建带可折叠资料头的公开主页，滚动后固定顶栏和内容标签并扩大视频区域。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
+    final collectionCount =
+        _tabContents[_CreatorTab.collections]?.totalCount ?? 0;
     return PopScope(
       canPop: !_selection.active,
       onPopInvokedWithResult: (popped, _) {
@@ -2231,8 +2250,10 @@ class _UserProfilePageState extends State<UserProfilePage>
         }
       },
       child: Scaffold(
+        backgroundColor: tokens.bg,
         appBar: _selection.active
             ? AppBar(
+                backgroundColor: tokens.bg,
                 leading: IconButton(
                   tooltip: '退出多选',
                   icon: const Icon(Icons.close_rounded),
@@ -2259,6 +2280,7 @@ class _UserProfilePageState extends State<UserProfilePage>
               )
             : AppBar(
                 key: const Key('creator-profile-app-bar'),
+                backgroundColor: tokens.bg,
                 title:
                     _selectedTab == _CreatorTab.videos && _videoSearchExpanded
                     ? _buildSearchField()
@@ -2312,13 +2334,41 @@ class _UserProfilePageState extends State<UserProfilePage>
                       sliver: SliverPersistentHeader(
                         pinned: true,
                         delegate: _CreatorTabsHeader(
-                          color: Theme.of(context).colorScheme.surface,
+                          color: tokens.bg,
                           tabs: TabBar(
                             controller: _tabController,
-                            tabs: const <Tab>[
-                              Tab(text: '投稿'),
-                              Tab(text: '专栏'),
-                              Tab(text: '合集'),
+                            labelColor: tokens.accentText,
+                            unselectedLabelColor: tokens.textSecondary,
+                            dividerColor: tokens.border,
+                            indicatorColor: tokens.accent,
+                            tabs: <Tab>[
+                              const Tab(text: '投稿'),
+                              const Tab(text: '专栏'),
+                              if (collectionCount == 0 ||
+                                  MediaQuery.textScalerOf(context).scale(14) >
+                                      20)
+                                const Tab(text: '合集')
+                              else
+                                Tab(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Text('合集'),
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          _formatCount(collectionCount),
+                                          overflow: TextOverflow.ellipsis,
+                                          style: v7TabularFiguresStyle(
+                                            Theme.of(
+                                              context,
+                                            ).textTheme.labelSmall,
+                                          ).copyWith(color: tokens.textMuted),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                             ],
                           ),
                         ),

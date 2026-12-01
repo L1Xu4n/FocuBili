@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
+import 'package:focubili/core/widgets/settings_icon_slot.dart';
+import 'package:focubili/core/widgets/v7_surface.dart';
 import 'package:focubili/features/profile/personalization_settings_page.dart';
 import 'package:focubili/features/profile/app_theme_mode_controller.dart';
 import 'package:focubili/models/playback_preferences.dart';
@@ -13,6 +16,7 @@ import 'package:focubili/services/focus_preferences_service.dart';
 import 'package:focubili/services/playback_preferences_service.dart';
 import 'package:focubili/services/app_theme_mode_service.dart';
 import 'package:focubili/services/windows_clipboard_link_service.dart';
+import 'package:focubili/services/visual_preferences_service.dart';
 import 'package:focubili/platform/app_platform.dart';
 
 /// 为设置页更新摘要测试提供固定的已安装版本。
@@ -44,6 +48,24 @@ class _FailNoteMarkerPreferences extends PlaybackPreferencesService {
   @override
   Future<void> saveShowNoteTimeMarkers(bool enabled) async {
     throw StateError('测试写入失败');
+  }
+}
+
+/// Rejects the next write to the selected key while keeping the real service.
+class _RejectSettingWrite extends InMemorySharedPreferencesStore {
+  /// Starts with a clean native store.
+  _RejectSettingWrite() : super.empty();
+
+  String? rejectKey;
+
+  /// Clears the failure before the service attempts its rollback.
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (key == rejectKey) {
+      rejectKey = null;
+      return false;
+    }
+    return super.setValue(valueType, key, value);
   }
 }
 
@@ -615,7 +637,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Windows 系统专注需要手动启动'), findsOneWidget);
-    expect(find.textContaining('受限功能'), findsOneWidget);
+    expect(find.textContaining('Windows“时钟”手动启动'), findsOneWidget);
     expect((await preferencesService.load()).enableDoNotDisturb, isTrue);
   });
 
@@ -691,4 +713,151 @@ void main() {
     );
     expect(find.text('没有匹配的设置项目'), findsOneWidget);
   });
+
+  /// Covers desktop settings rows, scoped persistence and each failure rollback.
+  testWidgets('桌面外观开关更新全局偏好，写入失败时恢复', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = _RejectSettingWrite();
+    SharedPreferencesStorePlatform.instance = store;
+    const service = VisualPreferencesService();
+    final controller = VisualPreferencesController(service: service);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VisualPreferencesScope(
+          controller: controller,
+          child: const PersonalizationSettingsPage(
+            appPlatform: AppPlatform.windows,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final key in [
+      'open-account-privacy-settings',
+      'open-playback-focus-settings',
+      'open-appearance-application-settings',
+    ]) {
+      final tile = tester.widget<ListTile>(find.byKey(Key(key)));
+      expect(tile.leading, isA<SettingsIconSlot>());
+    }
+
+    for (final (entry, section) in const [
+      ('open-account-privacy-settings', 'settings-account-privacy-section'),
+      ('open-playback-focus-settings', 'settings-playback-section'),
+    ]) {
+      await _openSettingsLevel(tester, Key(entry));
+      _expectRowsWithIconSlots(tester, Key(section));
+      await tester.tap(find.byKey(const Key('settings-level-back-button')));
+      await tester.pumpAndSettle();
+    }
+    await _openSettingsLevel(
+      tester,
+      const Key('open-appearance-application-settings'),
+    );
+    _expectRowsWithIconSlots(tester, const Key('settings-application-section'));
+    expect(find.byKey(const Key('settings-visual-preview')), findsOneWidget);
+    for (final (key, storageKey) in const [
+      ('show-unread-badge', VisualPreferencesService.showUnreadBadgeKey),
+      ('show-cover-progress', VisualPreferencesService.showCoverProgressKey),
+      ('tabular-time', VisualPreferencesService.tabularTimeKey),
+    ]) {
+      final target = find.byKey(Key(key));
+      await tester.ensureVisible(target);
+      expect(
+        tester.widget<SwitchListTile>(target).secondary,
+        isA<SettingsIconSlot>(),
+      );
+      store.rejectKey = 'flutter.$storageKey';
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(target).value, isTrue);
+      expect(find.text('外观偏好保存失败，请重试。'), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(target)).removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(target).value, isFalse);
+      expect(
+        (await SharedPreferences.getInstance()).getBool(storageKey),
+        isFalse,
+      );
+    }
+    const disabled = VisualPreferences(
+      showUnreadBadge: false,
+      showCoverProgress: false,
+      tabularTime: false,
+    );
+    expect(controller.preferences, disabled);
+    expect(await service.load(), disabled);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// Finds the real control through every keyword and checks its saved value.
+  testWidgets('搜索暂停思考缓冲可保存三档，拒写后恢复原档', (tester) async {
+    final store = _RejectSettingWrite();
+    SharedPreferencesStorePlatform.instance = store;
+    final service = FocusPreferencesService();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PersonalizationSettingsPage(focusPreferencesService: service),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byKey(const Key('settings-search'));
+    final tile = find.byKey(const Key('pause-grace-minutes'));
+    for (final query in ['缓冲', '暂停', '思考']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListTile>(tile).leading, isA<SettingsIconSlot>());
+    }
+    expect((await service.load()).pauseGraceMinutes, 5);
+    for (final minutes in [3, 10, 5]) {
+      final chip = find.byKey(Key('pause-grace-option-$minutes'));
+      await tester.tap(
+        find.descendant(of: chip, matching: find.byType(RawChip)),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<V7PillChip>(chip).selected, isTrue);
+      expect((await service.load()).pauseGraceMinutes, minutes);
+    }
+    store.rejectKey = 'flutter.${FocusPreferencesService.pauseGraceMinutesKey}';
+    final ten = find.byKey(const Key('pause-grace-option-10'));
+    await tester.tap(find.descendant(of: ten, matching: find.byType(RawChip)));
+    await tester.pumpAndSettle();
+    expect(tester.widget<V7PillChip>(ten).selected, isFalse);
+    expect(
+      tester
+          .widget<V7PillChip>(find.byKey(const Key('pause-grace-option-5')))
+          .selected,
+      isTrue,
+    );
+    expect((await service.load()).pauseGraceMinutes, 5);
+    expect(find.text('暂停思考缓冲保存失败，请重试。'), findsOneWidget);
+
+    await tester.enterText(search, '等宽数字');
+    await tester.pumpAndSettle();
+    final tabular = find.byKey(const Key('tabular-time'));
+    expect(tester.widget<SwitchListTile>(tabular).value, isTrue);
+    await tester.tap(tabular);
+    await tester.pumpAndSettle();
+    expect(
+      (await const VisualPreferencesService().load()).tabularTime,
+      isFalse,
+    );
+  });
+}
+
+/// Checks the actual native rows built for a settings category.
+void _expectRowsWithIconSlots(WidgetTester tester, Key section) {
+  final rows = tester.widgetList<ListTile>(
+    find.descendant(of: find.byKey(section), matching: find.byType(ListTile)),
+  );
+  expect(rows, isNotEmpty);
+  for (final row in rows) {
+    expect(row.leading, isA<SettingsIconSlot>(), reason: row.title.toString());
+  }
 }

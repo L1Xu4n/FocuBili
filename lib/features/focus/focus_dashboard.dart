@@ -12,9 +12,13 @@ import 'package:flutter/rendering.dart' show SliverConstraints;
 
 import '../../core/layout/adaptive_layout.dart';
 import '../../core/router/app_router.dart';
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/editable_card_board.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../services/dashboard_layout_service.dart';
+import '../../services/visual_preferences_service.dart';
 import '../../models/dashboard_layout.dart';
+import '../shell/shell_destination.dart';
 import 'home_collection_card.dart';
 import '../../models/focus_session.dart';
 import 'custom_focus_duration_dialog.dart';
@@ -39,9 +43,13 @@ class FocusDashboard extends StatefulWidget {
     required this.onOpenVideo,
     required this.onOpenStatistics,
     this.onOpenProfile,
+    this.onOpenNavigation,
     this.profileAvatarUrl,
     this.onOpenLinkedVideo,
     this.continueLearningCard,
+    this.showContinueInWorkspaceHero = false,
+    this.todayPendingCount,
+    this.betaLabel,
     this.onOpenLearningList,
     this.layoutService,
     this.subscriptionService,
@@ -52,6 +60,7 @@ class FocusDashboard extends StatefulWidget {
   final VoidCallback onOpenVideo;
   final VoidCallback onOpenStatistics;
   final VoidCallback? onOpenProfile;
+  final VoidCallback? onOpenNavigation;
 
   /// 已确认登录账号的头像地址；为空时显示主题色人物图标。
   final String? profileAvatarUrl;
@@ -59,6 +68,9 @@ class FocusDashboard extends StatefulWidget {
 
   /// 首页传入的单条继续学习卡片；为空时保持原有专注首页布局。
   final Widget? continueLearningCard;
+  final bool showContinueInWorkspaceHero;
+  final int? todayPendingCount;
+  final String? betaLabel;
 
   /// 打开完整学习清单的回调，由外层首页决定页面和本机服务实例。
   final VoidCallback? onOpenLearningList;
@@ -88,10 +100,13 @@ class _FocusDashboardState extends State<FocusDashboard> {
       widget.layoutService ?? DashboardLayoutService();
   late final SubscriptionService _subscriptions =
       widget.subscriptionService ?? SubscriptionService.instance;
+
+  /// 刷新订阅入口和抽屉里的订阅卡片。
   void _subscriptionChanged() {
     if (mounted) setState(() {});
   }
 
+  /// 接回已有订阅引导及启用后的布局同步。
   Widget _buildSubscriptionIntroduction() => SubscriptionIntroduction(
     service: _subscriptions,
     layoutService: _homeLayouts,
@@ -153,6 +168,8 @@ class _FocusDashboardState extends State<FocusDashboard> {
   // 收起工作台抽屉是临时操作，不改变已保存的卡片。
   bool _desktopDockOpen = false;
   bool _desktopDockVisited = false;
+
+  /// 临时展开或收起底部抽屉，保留用户的布局与滚动。
   void _toggleDesktopDock() {
     if (_desktopDockOpen) FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
@@ -161,6 +178,7 @@ class _FocusDashboardState extends State<FocusDashboard> {
     });
   }
 
+  /// 持久化关闭状态，保存失败时恢复原编辑和滚动状态。
   Future<void> _closeEmptyDrawer() async {
     if (!mounted || _closingDrawer) return;
     final wasEnabled = _drawerEnabled;
@@ -203,6 +221,7 @@ class _FocusDashboardState extends State<FocusDashboard> {
     }
   }
 
+  /// 恢复抽屉并进入编辑，保留已保存的卡片顺序。
   Future<void> _restoreDrawerForEditing() async {
     if (!_canRestoreDrawer) return;
     setState(() => _restoringDrawer = true);
@@ -229,6 +248,7 @@ class _FocusDashboardState extends State<FocusDashboard> {
     }
   }
 
+  /// 手机端全隐藏后仍能用原入口恢复抽屉。
   Widget _drawerRecoveryButton() => IconButton(
     key: const Key('home-restore-drawer'),
     tooltip: '启用抽屉并编辑',
@@ -295,24 +315,42 @@ class _FocusDashboardState extends State<FocusDashboard> {
         _fitsHomeDrawer(position.viewportDimension);
   }
 
+  /// 主框架首页保留订阅快捷入口，独立页面沿用原有显示规则。
   Widget _buildSubscriptionButton() => ListenableBuilder(
     listenable: _subscriptions,
     builder: (context, _) {
       final service = _subscriptions;
-      if (!service.enabled) return const SizedBox.shrink();
+      final navigation = MainShellScope.maybeOf(context);
+      if (!service.enabled && navigation == null) {
+        return const SizedBox.shrink();
+      }
+      final unread = visibleSubscriptionUnread(
+        context,
+        service,
+        focusActive: widget.controller.hasActiveSession,
+      );
+      const icon = Icon(Icons.rss_feed);
       return IconButton(
         key: const Key('home-subscription-button'),
-        tooltip: '焦点订阅',
-        icon: Badge(
-          label: Text('${service.unreadCount}'),
-          isLabelVisible: service.unreadCount > 0,
-          child: const Icon(Icons.rss_feed),
-        ),
-        onPressed: () => Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) => SubscriptionUpdatesPage(service: _subscriptions),
-          ),
-        ),
+        tooltip: unread > 0 ? '焦点订阅，$unread 条未读' : '焦点订阅',
+        icon: unread > 0
+            ? ExcludeSemantics(
+                child: Badge.count(count: unread, child: icon),
+              )
+            : icon,
+        onPressed: () {
+          if (navigation != null) {
+            navigation.selectDestination(ShellDestination.subscriptions);
+          } else {
+            unawaited(
+              Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => SubscriptionUpdatesPage(service: service),
+                ),
+              ),
+            );
+          }
+        },
       );
     },
   );
@@ -390,9 +428,7 @@ class _FocusDashboardState extends State<FocusDashboard> {
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
         title: const Text('专注已开始'),
-        content: const Text(
-          '本次专注连续计时，换视频、换 P 或暂停视频都不会结束会话。应用进入后台会暂停，返回后请主动继续。',
-        ),
+        content: const Text('换视频、换 P 不会中断计时；应用切至后台时会暂停。'),
         actions: <Widget>[
           TextButton(
             // 稍后打开函数保留正在计时的首页会话 Pin。
@@ -448,6 +484,7 @@ class _FocusDashboardState extends State<FocusDashboard> {
 
   /// 根据暂停业务原因返回首页 Pin 中的明确状态文字。
   String _activeStatusLabel(FocusSession session) {
+    if (widget.controller.isInPauseGrace) return '思考缓冲';
     if (session.status == FocusSessionStatus.running) {
       return '正在专注';
     }
@@ -475,23 +512,6 @@ class _FocusDashboardState extends State<FocusDashboard> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  /// 把倒计时格式化为“分:秒”或“时:分:秒”。
-  String _formatCountdown(Duration duration) {
-    final int totalSeconds = ((duration.inMilliseconds + 999) ~/ 1000).clamp(
-      0,
-      24 * 60 * 60,
-    );
-    final int hours = totalSeconds ~/ 3600;
-    final int minutes = (totalSeconds % 3600) ~/ 60;
-    final int seconds = totalSeconds % 60;
-    if (hours > 0) {
-      return '$hours:${minutes.toString().padLeft(2, '0')}:'
-          '${seconds.toString().padLeft(2, '0')}';
-    }
-    return '${minutes.toString().padLeft(2, '0')}:'
-        '${seconds.toString().padLeft(2, '0')}';
   }
 
   /// 把首页 Pin 保存的视频位置格式化为“视频时间点 12:34”一类的可读文字。
@@ -628,12 +648,18 @@ class _FocusDashboardState extends State<FocusDashboard> {
             ),
             const SizedBox(height: 18),
             Text(
-              _formatCountdown(widget.controller.remainingDuration),
+              focusNavigationTime(widget.controller),
               key: const Key('focus-countdown'),
               textAlign: TextAlign.center,
-              style: theme.textTheme.displayMedium?.copyWith(
-                fontWeight: FontWeight.w800,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              style: v7TabularFiguresStyle(
+                theme.textTheme.displayMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+                enabled:
+                    VisualPreferencesScope.maybeOf(
+                      context,
+                    )?.preferences.tabularTime ??
+                    true,
               ),
             ),
             const SizedBox(height: 12),
@@ -899,7 +925,8 @@ class _FocusDashboardState extends State<FocusDashboard> {
         final FocusSession? activeSession = widget.controller.activeSession;
         final FocusSession? finishedSession =
             widget.controller.lastFinishedSession;
-        final bool useHomeHero = widget.onOpenProfile != null;
+        final bool useHomeHero =
+            widget.onOpenNavigation != null || widget.onOpenProfile != null;
         if (useHomeHero && _usesHomeWorkspace) {
           if (_homeLayoutStatus == _HomeLayoutStatus.loading) {
             // 首次读取偏好时不要闪现可能已关闭的工作台和卡片。
@@ -922,6 +949,7 @@ class _FocusDashboardState extends State<FocusDashboard> {
     );
   }
 
+  /// 组合手机欢迎区、纵向抽屉和独立专注页的滚动内容。
   Widget _buildScrollDashboard(
     BuildContext context,
     Size viewport,

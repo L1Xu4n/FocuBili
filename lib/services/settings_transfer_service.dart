@@ -9,6 +9,7 @@ import 'app_behavior_preferences_service.dart';
 import 'app_theme_mode_service.dart';
 import 'app_text_scale_service.dart';
 import 'content_blocklist_service.dart';
+import 'focus_preferences_service.dart';
 import 'image_resource_cache.dart';
 import 'media_cache_service.dart';
 import 'playback_preferences_service.dart';
@@ -39,10 +40,14 @@ class SettingsTransferService {
     'appearance.theme_color': _SettingType.integer,
     'appearance.text_scale': _SettingType.decimal,
     'appearance.layout_orientation': _SettingType.text,
+    'appearance.show_unread_badge': _SettingType.boolean,
+    'appearance.show_cover_progress': _SettingType.boolean,
+    'appearance.tabular_time': _SettingType.boolean,
     'app_update.check_on_start': _SettingType.boolean,
     'app_update.ignored_release': _SettingType.text,
     'windows_clipboard_link_detection.enabled': _SettingType.boolean,
     'focus_preferences.enable_do_not_disturb': _SettingType.boolean,
+    FocusPreferencesService.pauseGraceMinutesKey: _SettingType.integer,
     'playback_preferences.enable_double_tap_seek': _SettingType.boolean,
     'playback_preferences.speeds': _SettingType.stringList,
     'playback_preferences.line_preference': _SettingType.text,
@@ -91,6 +96,10 @@ class SettingsTransferService {
     'appearance.theme_mode',
     'appearance.theme_color',
     'appearance.layout_orientation',
+    'appearance.show_unread_badge',
+    'appearance.show_cover_progress',
+    'appearance.tabular_time',
+    FocusPreferencesService.pauseGraceMinutesKey,
     'playback_preferences.enable_double_tap_seek',
     'playback_preferences.speeds',
     'playback_preferences.line_preference',
@@ -263,6 +272,10 @@ class SettingsTransferService {
       null => false,
     };
     if (!valid) throw const FormatException('设置类型或范围不正确');
+    if (key == FocusPreferencesService.pauseGraceMinutesKey &&
+        !FocusPreferencesService.pauseGraceOptions.contains(value)) {
+      throw const FormatException('暂停思考缓冲档位无效');
+    }
     if (key == DeviceSettingsRuntimeAdapter.imageCapacityKey &&
         (value as int) >
             ImageResourceCache.capacities.reduce(math.max) * 1024 * 1024) {

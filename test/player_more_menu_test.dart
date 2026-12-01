@@ -87,6 +87,7 @@ Future<void> _mountTools(
   await t.pumpAndSettle();
 }
 
+/// Exercises tools from the player trigger with touch and keyboard input.
 void main() {
   testWidgets(
     'invalidating route-owned playback disposes its modal as well as its player',
@@ -436,6 +437,12 @@ void main() {
     expect(playback.listeningRequests, [true]);
     await t.tap(_close);
     await t.pumpAndSettle();
+    final returnToVideo = find.byKey(const Key('audio-only-return-video'));
+    expect(returnToVideo.hitTestable(), findsOneWidget);
+    await t.tap(returnToVideo);
+    await t.pumpAndSettle();
+    expect(playback.listeningRequests, [true, false]);
+    expect(find.byKey(const Key('audio-only-surface')), findsNothing);
     expect(t.takeException(), isNull);
     await unmountAb(t);
   });

@@ -20,12 +20,6 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
     final double titleHeight = _measureHeroText(
       context,
       '焦点哔哩',
-      theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-      width - kMinInteractiveDimension * (_subscriptions.enabled ? 2 : 1),
-    );
-    final double welcomeHeight = _measureHeroText(
-      context,
-      '今天要学点什么？',
       theme.textTheme.headlineMedium,
       width,
     );
@@ -34,17 +28,31 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
           context,
           '开始搜索',
           theme.textTheme.labelLarge,
-          width - 56,
+          width - 80,
         ) +
         24;
+    final double statusHeight =
+        widget.todayPendingCount != null || widget.controller.hasActiveSession
+        ? _measureHeroText(
+                context,
+                '今日专注 180 分钟 · 今日待学 100 节',
+                theme.textTheme.labelLarge,
+                width - 54,
+              ) +
+              30
+        : 0;
+    final beta = widget.betaLabel;
+    final betaHeight = beta == null
+        ? 0.0
+        : _measureHeroText(context, beta, theme.textTheme.labelSmall, width) +
+              16;
     final double minimum =
-        (titleHeight > 48 ? titleHeight : 48) +
-        welcomeHeight +
-        (actionHeight > 58 ? actionHeight : 58) +
-        30 +
-        24 +
-        34 +
         48 +
+        titleHeight +
+        betaHeight +
+        (actionHeight > 58 ? actionHeight : 58) +
+        statusHeight +
+        106 +
         (_showSubscriptionIntroduction
             ? 100 *
                   (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(
@@ -52,7 +60,13 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
                     2.5,
                   )
             : 0);
-    return preferred > minimum ? preferred : minimum;
+    // 窄屏大字使用紧凑基准，让引导消失时首屏能回到内容所需高度。
+    final largeTextMinimum =
+        viewport.width <= 360 &&
+            MediaQuery.textScalerOf(context).scale(14) >= 28
+        ? 382.0
+        : preferred;
+    return minimum > largeTextMinimum ? minimum : largeTextMinimum;
   }
 
   /// 用当前系统字体测量真实换行，避免用缩小字体的方式压进固定高度。
@@ -79,11 +93,8 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
     double width, {
     required bool animateDepth,
   }) {
-    final ThemeData theme = Theme.of(context);
-    final Color textColor = theme.colorScheme.onSurface;
-    // 两个首页动作按钮都复用应用主题，避免草图颜色泄漏到成品界面。
-    final Color actionColor = theme.colorScheme.primary;
-    final Color actionTextColor = theme.colorScheme.onPrimary;
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
     final horizontalPadding = AdaptiveLayout.centeredHorizontalPadding(
       width: width,
       maxContentWidth: AdaptiveLayout.homeContentMaxWidth,
@@ -104,38 +115,24 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
           child: Column(
             children: <Widget>[
               Row(
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
                   // 保留首页文字节点，便于旧版无障碍和启动回归测试识别当前页面。
                   const SizedBox.shrink(child: Text('首页')),
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      key: const Key('home-open-about'),
-                      onTap: () =>
-                          Navigator.of(context).pushNamed(AppRoutes.about),
-                      child: Text(
-                        '焦点哔哩',
-                        style: theme.textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          color: textColor,
-                        ),
-                      ),
-                    ),
-                  ),
                   _buildSubscriptionButton(),
                   IconButton(
                     key: const Key('home-profile-button'),
-                    // 我的按钮函数切换到个人中心页面。
-                    onPressed: widget.onOpenProfile,
-                    tooltip: '我的',
+                    onPressed: widget.onOpenNavigation ?? widget.onOpenProfile,
+                    tooltip: widget.onOpenNavigation == null ? '我的' : '打开导航',
                     style: IconButton.styleFrom(
-                      backgroundColor: actionColor,
-                      foregroundColor: actionTextColor,
-                      fixedSize: const Size.square(46),
+                      backgroundColor: tokens.surface,
+                      foregroundColor: tokens.textSecondary,
+                      fixedSize: const Size.square(48),
+                      side: BorderSide(color: tokens.borderStrong),
                       padding: EdgeInsets.zero,
                       shape: const CircleBorder(),
                     ),
-                    icon: _buildProfileIcon(actionTextColor),
+                    icon: _buildProfileIcon(tokens.textSecondary),
                   ),
                   // 保留旧启动测试需要的文字节点，实际按钮仍只绘制图标。
                   const SizedBox.shrink(child: Text('我的')),
@@ -143,44 +140,66 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
               ),
               _buildSubscriptionIntroduction(),
               const Spacer(),
-              Text(
-                '今天要学点什么？',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w500,
-                  color: textColor,
-                ),
-              ),
-              const SizedBox(height: 24),
-              FilledButton(
-                key: const Key('home-start-search'),
-                // 开始搜索按钮函数进入搜索页面，保持首页动作单一明确。
-                onPressed: widget.onOpenVideo,
-                style: FilledButton.styleFrom(
-                  backgroundColor: actionColor,
-                  foregroundColor: actionTextColor,
-                  minimumSize: const Size(160, 58),
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(30),
+              Semantics(
+                header: true,
+                child: GestureDetector(
+                  key: const Key('home-open-about'),
+                  onTap: () => Navigator.of(context).pushNamed(AppRoutes.about),
+                  child: Text(
+                    '焦点哔哩',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: tokens.text,
+                    ),
                   ),
                 ),
-                child: const Text('开始搜索'),
               ),
+              if (widget.betaLabel case final label?)
+                V7PillChip(label: label, compact: true),
+              const SizedBox(height: 16),
+              _buildSearchLauncher(context),
+              if (widget.todayPendingCount != null ||
+                  widget.controller.hasActiveSession) ...[
+                const SizedBox(height: 10),
+                _buildFocusStatus(context),
+              ],
               // 保留旧入口文字节点，但不在新首屏重复绘制第二个按钮。
               const SizedBox.shrink(child: Text('打开视频')),
               const Spacer(),
               if (_hasHomeDrawer)
-                Icon(
-                  Icons.keyboard_double_arrow_up_rounded,
+                IconButton(
                   key: const Key('home-scroll-hint'),
-                  size: 34,
-                  color: textColor,
+                  tooltip: '打开学习抽屉',
+                  onPressed: _openMobileLearningDrawer,
+                  icon: Icon(
+                    Icons.keyboard_double_arrow_up_rounded,
+                    color: tokens.textSecondary,
+                  ),
                 ),
               if (!_hasHomeDrawer && _homeLayoutLoaded) _drawerRecoveryButton(),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// 为键盘及辅助技术提供与手机上滑相同的学习抽屉入口。
+  void _openMobileLearningDrawer() {
+    if (_scrollController.positions.length != 1) return;
+    final offset = _homeDrawerExtent
+        .clamp(0.0, _scrollController.position.maxScrollExtent)
+        .toDouble();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scrollController.jumpTo(offset);
+      return;
+    }
+    unawaited(
+      _scrollController.animateTo(
+        offset,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
       ),
     );
   }
@@ -252,192 +271,209 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
     );
   }
 
-  /// 宽屏首页关闭抽屉后，以内容区域为中心，只保留欢迎语和两个文字动作。
-  Widget _buildMinimalWorkspaceHome(
-    BuildContext context, {
-    bool showRestore = true,
-  }) {
-    final theme = Theme.of(context);
-    final titleStyle =
-        AdaptiveLayout.usesExpandedWorkspace(MediaQuery.sizeOf(context))
-        ? theme.textTheme.displayMedium
-        : theme.textTheme.displaySmall;
-    return Center(
-      key: Key(
-        showRestore ? 'focus-minimal-workspace-home' : 'desktop-dock-welcome',
-      ),
-      child: SingleChildScrollView(
-        primary: false,
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Semantics(
-              header: true,
-              child: Text(
-                '今天要学点什么？',
-                textAlign: TextAlign.center,
-                style: titleStyle?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: theme.colorScheme.onSurface,
-                ),
-              ),
-            ),
-            const SizedBox(height: 28),
-            FilledButton(
-              key: const Key('home-start-search'),
-              onPressed: widget.onOpenVideo,
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(176, 48),
-                textStyle: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
-              ),
-              child: const Text('开始搜索'),
-            ),
-            if (showRestore) ...[
-              const SizedBox(height: 8),
-              Tooltip(
-                message: '启用抽屉并编辑',
-                child: TextButton(
-                  key: const Key('home-restore-drawer'),
-                  onPressed: _canRestoreDrawer
-                      ? _restoreDrawerForEditing
-                      : null,
-                  style: TextButton.styleFrom(
-                    foregroundColor: theme.colorScheme.onSurfaceVariant,
-                    minimumSize: const Size(48, 48),
-                  ),
-                  child: const Text('启用抽屉'),
-                ),
-              ),
-            ],
+  /// 两种首页共用带搜索图标的陶瓷启动按钮。
+  Widget _buildSearchLauncher(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: FilledButton(
+        key: const Key('home-start-search'),
+        onPressed: widget.onOpenVideo,
+        style: FilledButton.styleFrom(
+          backgroundColor: tokens.surface,
+          foregroundColor: tokens.text,
+          side: BorderSide(color: tokens.borderStrong),
+          minimumSize: const Size(0, 54),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.search_rounded, size: 21),
+            SizedBox(width: 10),
+            Expanded(child: Text('开始搜索')),
+            Icon(Icons.arrow_forward_rounded, size: 18),
           ],
         ),
       ),
     );
   }
 
-  /// The main pane and the dock are siblings, never a modal overlay.
+  /// 欢迎区使用真实的今日专注、今日队列以及护航计时。
+  Widget _buildFocusStatus(BuildContext context) {
+    final controller = widget.controller;
+    final active = controller.hasActiveSession;
+    final tokens = V7ThemeTokens.of(context);
+    final theme = Theme.of(context);
+    final pending = widget.todayPendingCount;
+    final focusLabel = controller.isInPauseGrace ? '思考缓冲' : '专注护航中';
+    final focusStatus = active
+        ? '$focusLabel · ${focusNavigationTime(controller)}'
+        : '今日专注 ${controller.todayFocusedDuration().inMinutes} 分钟';
+    final label = pending == null
+        ? focusStatus
+        : '$focusStatus · 今日待学 $pending 节';
+    final foreground = active ? tokens.accentText : tokens.textSecondary;
+    return DecoratedBox(
+      key: const Key('home-focus-status'),
+      decoration: BoxDecoration(
+        color: active ? tokens.accentSoft : tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              active ? Icons.shield_outlined : Icons.timer_outlined,
+              color: foreground,
+              size: 16,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                style: v7TabularFiguresStyle(
+                  theme.textTheme.labelLarge?.copyWith(color: foreground),
+                  enabled:
+                      VisualPreferencesScope.maybeOf(
+                        context,
+                      )?.preferences.tabularTime ??
+                      true,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 真实续学任务只在抽屉折叠且卡片可见时突出于宽屏欢迎区。
+  bool get _showWorkspaceContinuePreview =>
+      _usesHomeWorkspace &&
+      _hasHomeDrawer &&
+      !_desktopDockOpen &&
+      !_editingHomeCards &&
+      widget.showContinueInWorkspaceHero &&
+      !(_homeLayout?.hidden.contains(_continueLearningCardId) ?? false);
+
+  /// 工作台中保持欢迎区水平居中，空间不足时允许内部滚动。
+  Widget _buildMinimalWorkspaceHome(
+    BuildContext context, {
+    bool showRestore = true,
+  }) {
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
+    return Center(
+      key: Key(
+        showRestore ? 'focus-minimal-workspace-home' : 'desktop-dock-welcome',
+      ),
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  '今天要学点什么？',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    color: tokens.text,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              _buildSearchLauncher(context),
+              const SizedBox(height: 10),
+              _buildFocusStatus(context),
+              if (_showWorkspaceContinuePreview) ...[
+                const SizedBox(height: 14),
+                widget.continueLearningCard!,
+              ],
+              if (showRestore)
+                Tooltip(
+                  message: '启用抽屉并编辑',
+                  child: TextButton(
+                    key: const Key('home-restore-drawer'),
+                    onPressed: _canRestoreDrawer
+                        ? _restoreDrawerForEditing
+                        : null,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: const Text('启用抽屉'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 抽屉与欢迎区上下分配空间，搜索不受抽屉滚动影响。
   Widget _buildDesktopDock(
     BuildContext context,
     FocusSession? activeSession,
     FocusSession? finishedSession,
   ) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final touch = !AdaptiveLayout.isDesktopPlatform(theme.platform);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = (constraints.maxWidth * .37).clamp(364.0, 520.0);
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        final dockVisible = _desktopDockOpen && constraints.maxHeight >= 200;
+        final dockHeight = (constraints.maxHeight * .57)
+            .clamp(110.0, 560.0)
+            .toDouble();
+        final horizontal = AdaptiveLayout.centeredHorizontalPadding(
+          width: constraints.maxWidth,
+          maxContentWidth: AdaptiveLayout.homeContentMaxWidth,
+        );
+        return Column(
           children: [
             Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _buildMinimalWorkspaceHome(context, showRestore: false),
-                  if (!_desktopDockOpen)
-                    Positioned(
-                      right: 16,
-                      top: 12,
-                      child: FilledButton.tonalIcon(
-                        key: const Key('desktop-dock-open'),
-                        onPressed: _toggleDesktopDock,
-                        style: touch
-                            ? FilledButton.styleFrom(
-                                minimumSize: const Size(48, 48),
-                              )
-                            : null,
-                        iconAlignment: IconAlignment.end,
-                        icon: const Icon(Icons.chevron_left_rounded, size: 18),
-                        label: const Text('打开抽屉'),
-                      ),
-                    )
-                  else
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Tooltip(
-                        message: '收起抽屉',
-                        child: SizedBox(
-                          width: touch ? 48 : 44,
-                          height: 76,
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              key: const Key('desktop-dock-collapse'),
-                              onTap: _toggleDesktopDock,
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: Container(
-                                  width: 26,
-                                  height: 76,
-                                  decoration: BoxDecoration(
-                                    color: colors.surfaceContainerHigh,
-                                    border: Border.all(
-                                      color: colors.outlineVariant,
-                                    ),
-                                    borderRadius: const BorderRadius.horizontal(
-                                      left: Radius.circular(9),
-                                    ),
-                                  ),
-                                  child: Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 21,
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              child: _buildMinimalWorkspaceHome(context, showRestore: false),
             ),
+            if (!_desktopDockOpen)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: FilledButton.tonalIcon(
+                  key: const Key('desktop-dock-open'),
+                  onPressed: _toggleDesktopDock,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                  ),
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                  label: const Text('打开抽屉'),
+                ),
+              ),
             if (_desktopDockVisited)
               Offstage(
-                offstage: !_desktopDockOpen,
+                offstage: !dockVisible,
                 child: ExcludeFocus(
-                  excluding: !_desktopDockOpen,
+                  excluding: !dockVisible,
                   child: TickerMode(
-                    enabled: _desktopDockOpen,
-                    child: Container(
-                      key: const Key('desktop-learning-dock'),
-                      width: width,
-                      decoration: BoxDecoration(
-                        border: Border(
-                          left: BorderSide(color: colors.outlineVariant),
-                        ),
+                    enabled: dockVisible,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        0,
+                        horizontal,
+                        12,
                       ),
-                      // Share the homepage canvas instead of painting a separate panel.
-                      child: Semantics(
-                        container: true,
-                        explicitChildNodes: true,
-                        label: '学习抽屉',
-                        child: SingleChildScrollView(
-                          key: const PageStorageKey(
-                            'desktop-learning-dock-scroll',
-                          ),
-                          controller: _scrollController,
-                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-                          child: Column(
-                            children: [
-                              _buildSubscriptionIntroduction(),
-                              _buildHomeCardBoard(
-                                context,
-                                activeSession,
-                                finishedSession,
-                                columns: 1,
-                              ),
-                            ],
-                          ),
+                      child: SizedBox(
+                        height: dockHeight,
+                        child: _buildDesktopDockSurface(
+                          context,
+                          activeSession,
+                          finishedSession,
                         ),
                       ),
                     ),
@@ -450,6 +486,56 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
     );
   }
 
+  /// 固定抽屉标题和收起按钮，将滚动交给原来的卡片编辑区。
+  Widget _buildDesktopDockSurface(
+    BuildContext context,
+    FocusSession? activeSession,
+    FocusSession? finishedSession,
+  ) {
+    return V7CeramicCard(
+      key: const Key('desktop-learning-dock'),
+      radius: 22,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 6, 0),
+            child: V7SectionHeader(
+              title: '学习抽屉',
+              icon: Icons.folder_outlined,
+              trailing: IconButton(
+                key: const Key('desktop-dock-collapse'),
+                tooltip: '收起抽屉',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                onPressed: _toggleDesktopDock,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              ),
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              key: const PageStorageKey('desktop-learning-dock-scroll'),
+              controller: _scrollController,
+              primary: false,
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+              child: Column(
+                children: [
+                  _buildSubscriptionIntroduction(),
+                  _buildHomeCardBoard(
+                    context,
+                    activeSession,
+                    finishedSession,
+                    columns: 1,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 统一欢迎区下方卡片的水平限宽和上下留白。
   EdgeInsets _homeCardPadding(double width) {
     final horizontal = AdaptiveLayout.centeredHorizontalPadding(
       width: width,

@@ -13,6 +13,8 @@ void main() {
     );
 
     expect(style.statusBarColor, Colors.transparent);
+    expect(style.systemNavigationBarColor, Colors.transparent);
+    expect(style.systemNavigationBarDividerColor, Colors.transparent);
     expect(style.statusBarIconBrightness, Brightness.dark);
     expect(style.systemNavigationBarIconBrightness, Brightness.dark);
   });
@@ -23,6 +25,9 @@ void main() {
       Brightness.dark,
     );
 
+    expect(style.statusBarColor, Colors.transparent);
+    expect(style.systemNavigationBarColor, Colors.transparent);
+    expect(style.systemNavigationBarDividerColor, Colors.transparent);
     expect(style.statusBarIconBrightness, Brightness.light);
     expect(style.systemNavigationBarIconBrightness, Brightness.light);
   });

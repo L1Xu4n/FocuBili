@@ -568,7 +568,7 @@ class BilibiliDesktopPlaybackSourceService {
         throw DesktopPlaybackSourceException(
           wbiEnabled
               ? '播放数据服务拒绝了本次请求（错误码：-351）。WBI 签名已启用，请稍后重试或检查账号与网络状态。'
-              : '播放数据服务拒绝了本次请求（错误码：-351）。请到“我的 → 个性化设置 → 播放与专注”开启“启用 WBI 签名”后重试；不保证恢复。',
+              : '播放数据服务拒绝了本次请求（错误码：-351）。可在“个性化设置 → 播放与专注”开启“启用 WBI 签名”后重试。',
           apiCode: code,
         );
       }

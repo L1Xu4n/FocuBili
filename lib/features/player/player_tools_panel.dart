@@ -244,7 +244,7 @@ extension _PlayerToolsView on _PlayerPageState {
       if (_playbackService is ListeningPlaybackService)
         _playerTool(
           _PlayerMoreMenuAction.listening,
-          listening ? '返回看视频' : '听视频（省流）',
+          listening ? '返回看视频' : '听视频',
           icon: listening ? Icons.ondemand_video_outlined : null,
           enabled: !_switchingListening && !loading,
           detail: _switchingListening
@@ -317,10 +317,15 @@ extension _PlayerToolsView on _PlayerPageState {
     ];
   }
 
+  /// Maps the three render modes to the options shown in the tools panel.
   _PlayerTool _fitTool(_PlayerMoreMenuAction action, _VideoFitMode mode) =>
       _playerTool(
         action,
-        _videoFitModeLabel(mode),
+        switch (mode) {
+          _VideoFitMode.contain => '适应屏幕',
+          _VideoFitMode.cover => '铺满屏幕',
+          _VideoFitMode.stretch => '拉伸填充',
+        },
         selected: _videoFitMode == mode,
         detail: _videoFitMode == mode ? '当前比例' : null,
       );
@@ -340,22 +345,25 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
   final _scroll = ScrollController();
   bool _closing = false;
 
+  /// Releases the panel's vertical scroll position when its route closes.
   @override
   void dispose() {
     _scroll.dispose();
     super.dispose();
   }
 
+  /// Returns at most one action to the player, including keyboard activation.
   void _dismiss([_PlayerMoreMenuAction? action]) {
     if (_closing || ModalRoute.of(context)?.isCurrent != true) return;
     _closing = true;
     Navigator.of(context).pop(action);
   }
 
+  /// Keeps the fixed heading and close action visible while the groups scroll.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final tokens = V7ThemeTokens.of(context);
     return LayoutBuilder(
       builder: (context, space) {
         final side =
@@ -375,11 +383,12 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
             maxWidth: side ? 416 : 480,
             maxHeight: side ? 860 : space.maxHeight * (short ? .96 : .86),
           ),
-          backgroundColor: colors.surfaceContainerLow,
+          backgroundColor: tokens.bg,
           surfaceTintColor: Colors.transparent,
           elevation: 8,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: tokens.borderStrong),
           ),
           clipBehavior: Clip.antiAlias,
           child: FocusTraversalGroup(
@@ -421,7 +430,7 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
                     ],
                   ),
                 ),
-                Divider(height: 1, color: colors.outlineVariant),
+                Divider(height: 1, color: tokens.border),
                 Flexible(
                   child: ValueListenableBuilder(
                     valueListenable: widget.session,
@@ -436,13 +445,13 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
     );
   }
 
+  /// Presents the live command list in four scrollable ceramic groups.
   Widget _buildItems(BuildContext context, List<_PlayerTool> items) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final tokens = V7ThemeTokens.of(context);
     return RawScrollbar(
       controller: _scroll,
       thumbVisibility: true,
-      thumbColor: colors.onSurfaceVariant.withValues(alpha: .55),
+      thumbColor: tokens.textMuted.withValues(alpha: .55),
       thickness: 3,
       radius: const Radius.circular(2),
       crossAxisMargin: 4,
@@ -463,67 +472,88 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
                 )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
                   children: [
-                    for (final group in _PlayerToolGroup.values) ...[
-                      if (group != _PlayerToolGroup.values.first)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 3, 6, 0),
-                          child: Divider(
-                            height: 1,
-                            color: colors.outlineVariant,
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 11, 6, 4),
-                        child: Semantics(
-                          header: true,
-                          child: Text(
-                            group.label,
-                            style: theme.textTheme.labelLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
+                    for (final group in _PlayerToolGroup.values)
+                      _buildGroup(
+                        context,
+                        group,
+                        items.where((item) => item.action.group == group),
                       ),
-                      for (final item in items)
-                        if (item.action.group == group)
-                          _PlayerToolRow(
-                            key: Key(item.action.key),
-                            item: item,
-                            onPressed: item.enabled
-                                ? () => _dismiss(item.action)
-                                : null,
-                          ),
-                    ],
                   ],
                 ),
         ),
       ),
     );
   }
+
+  /// Keeps fit choices together and gives each one the ordinary command path.
+  Widget _buildGroup(
+    BuildContext context,
+    _PlayerToolGroup group,
+    Iterable<_PlayerTool> items,
+  ) {
+    final fit = group == _PlayerToolGroup.picture;
+    final rows = [
+      for (final item in items)
+        _PlayerToolRow(
+          key: Key(item.action.key),
+          item: item,
+          segment: fit,
+          onPressed: item.enabled ? () => _dismiss(item.action) : null,
+        ),
+    ];
+    return V7CeramicCard(
+      padding: const EdgeInsets.fromLTRB(6, 8, 6, 6),
+      radius: 14,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(9, 0, 9, 3),
+            child: V7SectionHeader(title: group.label),
+          ),
+          if (fit)
+            Row(
+              spacing: 4,
+              children: [for (final row in rows) Expanded(child: row)],
+            )
+          else
+            ...rows,
+        ],
+      ),
+    );
+  }
 }
 
 class _PlayerToolRow extends StatelessWidget {
-  const _PlayerToolRow({super.key, required this.item, this.onPressed});
+  /// Creates one focusable command or one of the three fit choices.
+  const _PlayerToolRow({
+    super.key,
+    required this.item,
+    required this.segment,
+    this.onPressed,
+  });
 
   final _PlayerTool item;
+  final bool segment;
   final VoidCallback? onPressed;
 
+  /// Gives the row sole ownership of taps, focus and switch semantics.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final tokens = V7ThemeTokens.of(context);
     final active = item.selected == true || item.toggled == true;
     final foreground = !item.enabled
-        ? colors.onSurfaceVariant
+        ? tokens.textMuted
         : active
-        ? colors.onPrimaryContainer
-        : colors.onSurface;
+        ? tokens.accentText
+        : tokens.text;
     final detailColor = active && item.enabled
-        ? colors.onPrimaryContainer
-        : colors.onSurfaceVariant;
-    final radius = BorderRadius.circular(10);
+        ? tokens.accentText
+        : tokens.textSecondary;
+    final radius = BorderRadius.circular(segment ? 24 : 10);
     final detail = item.detail;
     final title = Text(
       item.title,
@@ -538,15 +568,7 @@ class _PlayerToolRow extends StatelessWidget {
             detail,
             style: theme.textTheme.bodySmall?.copyWith(color: detailColor),
           );
-    final trailing = item.selected != null
-        ? item.selected!
-              ? Icons.check_circle_rounded
-              : Icons.radio_button_unchecked_rounded
-        : item.toggled != null
-        ? item.toggled!
-              ? Icons.toggle_on_rounded
-              : Icons.toggle_off_outlined
-        : !item.enabled
+    final trailing = !item.enabled
         ? Icons.info_outline_rounded
         : item.opensPanel
         ? Icons.chevron_right_rounded
@@ -563,10 +585,15 @@ class _PlayerToolRow extends StatelessWidget {
       toggled: item.toggled,
       onTap: onPressed,
       child: Ink(
-        decoration: active
+        decoration: active || segment
             ? BoxDecoration(
-                color: colors.primaryContainer,
+                color: active ? tokens.accentSoft : tokens.surfaceSubtle,
                 borderRadius: radius,
+                border: segment
+                    ? Border.all(
+                        color: active ? tokens.accentBorder : tokens.border,
+                      )
+                    : null,
               )
             : null,
         child: InkWell(
@@ -581,54 +608,96 @@ class _PlayerToolRow extends StatelessWidget {
                   horizontal: 10,
                   vertical: 7,
                 ),
-                child: Row(
-                  children: [
-                    Icon(
-                      item.icon,
-                      color: active ? foreground : colors.onSurfaceVariant,
-                      size: 21,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, size) {
-                          if (status == null) return title;
-                          if (size.maxWidth >= 218 &&
-                              MediaQuery.textScalerOf(context).scale(14) <=
-                                  17) {
-                            return Row(
-                              children: [
-                                Expanded(flex: 3, child: title),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  flex: 2,
-                                  child: Align(
-                                    alignment: AlignmentDirectional.centerEnd,
-                                    child: status,
+                child: segment
+                    ? Center(
+                        child: Text(
+                          item.title,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: foreground,
+                            fontWeight: active
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      )
+                    : Row(
+                        children: [
+                          SettingsIconSlot(
+                            icon: item.icon,
+                            compact: true,
+                            foregroundColor: item.enabled
+                                ? null
+                                : tokens.textMuted,
+                            backgroundColor: item.enabled
+                                ? null
+                                : tokens.surfaceSubtle,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: LayoutBuilder(
+                              builder: (context, size) {
+                                if (status == null) return title;
+                                if (size.maxWidth >= 218 &&
+                                    MediaQuery.textScalerOf(
+                                          context,
+                                        ).scale(14) <=
+                                        17) {
+                                  return Row(
+                                    children: [
+                                      Expanded(flex: 3, child: title),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        flex: 2,
+                                        child: Align(
+                                          alignment:
+                                              AlignmentDirectional.centerEnd,
+                                          child: status,
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                }
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    title,
+                                    const SizedBox(height: 2),
+                                    status,
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
+                          if (item.toggled case final toggled?)
+                            SizedBox(
+                              width: 42,
+                              height: 28,
+                              child: ExcludeFocus(
+                                child: IgnorePointer(
+                                  child: FittedBox(
+                                    child: Switch(
+                                      value: toggled,
+                                      onChanged: onPressed == null
+                                          ? null
+                                          : (_) => onPressed!(),
+                                      activeTrackColor: tokens.buttonFill,
+                                      activeThumbColor: tokens.onAccent,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
                                   ),
                                 ),
-                              ],
-                            );
-                          }
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              title,
-                              const SizedBox(height: 2),
-                              status,
-                            ],
-                          );
-                        },
+                              ),
+                            )
+                          else if (trailing != null) ...[
+                            const SizedBox(width: 10),
+                            Icon(trailing, color: detailColor, size: 20),
+                          ] else
+                            const SizedBox(width: 30),
+                        ],
                       ),
-                    ),
-                    if (trailing != null) ...[
-                      const SizedBox(width: 10),
-                      Icon(trailing, color: detailColor, size: 20),
-                    ] else
-                      const SizedBox(width: 30),
-                  ],
-                ),
               ),
             ),
           ),

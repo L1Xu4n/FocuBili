@@ -12,13 +12,11 @@ void main() {
     expect(AdaptiveLayout.usesWorkspace(const Size(1200, 1400)), isFalse);
   });
 
-  /// 验证只有 1200dp 以上的横屏窗口会展开导航文字。
-  test('桌面宽度启用展开工作台', () {
+  /// 验证宽屏能力维持 1200dp 断点，侧栏宽度由平台决定。
+  test('宽屏能力与桌面和平板侧栏宽度独立', () {
     expect(AdaptiveLayout.usesExpandedWorkspace(const Size(1200, 700)), isTrue);
-    expect(
-      AdaptiveLayout.workspaceNavigationWidth(const Size(1000, 700)),
-      AdaptiveLayout.compactNavigationWidth,
-    );
+    expect(AdaptiveLayout.workspaceNavigationWidth(TargetPlatform.windows), 76);
+    expect(AdaptiveLayout.workspaceNavigationWidth(TargetPlatform.android), 84);
   });
 
   /// 验证 Android 平板启动时只允许左右两个横屏方向。

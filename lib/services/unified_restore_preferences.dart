@@ -362,6 +362,7 @@ class _PreferenceParser {
     row[key] = uri.toString();
   }
 
+  /// 验证清单结构和分 P 元数据，兼容不带计划日期的旧备份。
   _LearningData learning(Object? value, {bool legacy = false}) {
     final decoded = _decode(value);
     final List<dynamic> rows;
@@ -404,6 +405,7 @@ class _PreferenceParser {
         'updatedAt',
         'sortOrder',
         'folderId',
+        'plannedDayKey',
       });
       if (!_videoId(row['bvid'])) _invalid();
       _int(row['partCid'], min: 1);
@@ -427,6 +429,11 @@ class _PreferenceParser {
       }
       if (row['folderId'] != null &&
           !ids.contains(_stableId(row['folderId']))) {
+        _invalid();
+      }
+      if (incoming &&
+          row['plannedDayKey'] != null &&
+          !LearningListEntry.isValidPlannedDayKey(row['plannedDayKey'])) {
         _invalid();
       }
       _image(row, 'thumbnailUrl');

@@ -13,10 +13,10 @@ void main() {
         multiLine: true,
       ).firstMatch(pubspec);
       expect(numeric, isNotNull);
-      expect(numeric!.group(1), '1.9.0');
+      expect(numeric!.group(1), '2.0.0');
       final build = int.parse(numeric.group(2)!);
-      expect(build, 32);
-      expect(build, greaterThan(31), reason: 'next after stable v1.8.1');
+      expect(build, 33);
+      expect(build, greaterThan(32), reason: 'next after stable v1.9.0');
       final betaBuild = int.parse(
         RegExp(
           r'^focubili_beta_build_number:\s*([1-9][0-9]*)\s*$',
@@ -25,8 +25,8 @@ void main() {
       );
       expect(
         betaBuild,
-        greaterThan(2037),
-        reason: 'next after signed Beta 12 in the preview package',
+        greaterThan(2038),
+        reason: 'next after v1.9.0 beta counter in the preview package',
       );
       final archived =
           jsonDecode(

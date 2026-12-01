@@ -522,7 +522,7 @@ void main() {
     );
   });
 
-  /// 验证主页关注按钮调用真实服务边界，并在成功后切换为取消关注。
+  /// 验证主页关注按钮调用真实服务边界，并在成功后显示已关注。
   testWidgets('UP主页支持关注和取消关注', (WidgetTester tester) async {
     final _FakeInteractionService interactionService =
         _FakeInteractionService();
@@ -546,7 +546,7 @@ void main() {
 
     expect(interactionService.writeRequests, 1);
     expect(interactionService.following, isTrue);
-    expect(find.text('取消关注'), findsOneWidget);
+    expect(find.text('已关注'), findsOneWidget);
   });
 
   /// 验证本机看过的投稿会在封面显示“上次看过”和最近进度。

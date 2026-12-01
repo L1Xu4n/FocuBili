@@ -3,19 +3,25 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/router/app_router.dart';
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/home_theme_background.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/focus_session.dart';
 import '../../models/learning_list_entry.dart';
+import '../../services/app_update_service.dart';
 import '../../services/bilibili_auth_service.dart';
 import '../../services/bilibili_service.dart';
 import '../../services/dashboard_layout_service.dart';
 import '../../services/learning_list_service.dart';
 import '../../services/subscription_service.dart';
+import '../../services/visual_preferences_service.dart';
+import '../common/app_network_image.dart';
 import '../focus/focus_dashboard.dart';
 import '../focus/focus_timer_scope.dart';
 import '../focus/focus_video_launcher.dart';
 import '../learning/learning_list_page.dart';
 import '../learning/learning_video_launcher.dart';
+import '../shell/shell_destination.dart';
 
 /// 专注导向的首页，把目标计时作为主动观看前的第一入口。
 class HomePage extends StatefulWidget {
@@ -24,6 +30,8 @@ class HomePage extends StatefulWidget {
     super.key,
     required this.onSearchRequested,
     this.onProfileRequested,
+    this.onOpenNavigation,
+    this.onSessionChanged,
     this.learningListService,
     this.videoService,
     this.authService,
@@ -35,6 +43,8 @@ class HomePage extends StatefulWidget {
 
   final VoidCallback onSearchRequested;
   final VoidCallback? onProfileRequested;
+  final VoidCallback? onOpenNavigation;
+  final ValueChanged<BilibiliSessionState>? onSessionChanged;
   final LearningListService? learningListService;
   final BilibiliService? videoService;
   final BilibiliAuthService? authService;
@@ -57,6 +67,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   late final BilibiliService _videoService;
   late final BilibiliAuthService _authService;
   LearningListEntry? _continueLearningEntry;
+  int? _todayPendingCount;
+  String? _betaLabel;
   BilibiliSessionState _homeSession = const BilibiliSessionState.signedOut();
   bool _learningListLoading = true;
   int _reloadGeneration = 0;
@@ -70,8 +82,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _videoService = widget.videoService ?? BilibiliVideoInfoService();
     _authService = widget.authService ?? BilibiliAuthService();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_reloadContinueLearning());
+    LearningListService.revision.addListener(_onLearningListChanged);
+    unawaited(_reloadContinueLearning(seedToday: true));
     unawaited(_reloadHomeSession());
+    unawaited(_loadBetaLabel());
   }
 
   /// 主框架每次重新选择首页都会递增刷新代次，首页据此重新读取刚加入的学习任务。
@@ -93,46 +107,70 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// 从本机清单选择当前第一条未完成任务，并忽略晚于新请求返回的旧异步结果。
-  Future<void> _reloadContinueLearning() async {
+  /// 清单保存成功后立即重算首页的续学任务与今日待学数。
+  void _onLearningListChanged() => unawaited(_reloadContinueLearning());
+
+  /// 以同一份清单快照计算续学和今日队列，忽略过时读取。
+  Future<void> _reloadContinueLearning({bool seedToday = false}) async {
     final int generation = ++_reloadGeneration;
-    if (mounted) {
-      setState(() => _learningListLoading = true);
+    if (seedToday) {
+      try {
+        await _learningListService.ensureInitialTodaySeed();
+      } catch (_) {
+        // 首次安排失败时仍尝试读取已保存的清单。
+      }
     }
-    final LearningListEntry? entry = await _learningListService
-        .loadCurrentTask();
+    if (!mounted || generation != _reloadGeneration) return;
+    final entries = (await _learningListService.loadState()).entries;
     if (!mounted || generation != _reloadGeneration) {
       return;
     }
+    final today = _learningListService.projectTodayEntries(entries);
     setState(() {
-      _continueLearningEntry = entry;
+      _continueLearningEntry = _learningListService.currentTask(entries);
+      _todayPendingCount = today
+          .where((entry) => entry.status != LearningListStatus.completed)
+          .length;
       _learningListLoading = false;
     });
+  }
+
+  /// 只在安装包提供带合法编号的 Beta 版本时显示徽标。
+  Future<void> _loadBetaLabel() async {
+    try {
+      final version = (await const PlatformAppVersionProvider().loadVersion())
+          .replaceFirst(RegExp(r'^v'), '');
+      if (!mounted || !AppUpdateService.validSemVer(version)) return;
+      final beta = RegExp(
+        r'^(\d+\.\d+)\.\d+-beta\.(?:0|[1-9]\d*)(?:\+.*)?$',
+      ).firstMatch(version);
+      if (beta != null) setState(() => _betaLabel = 'v${beta[1]} Beta');
+    } catch (_) {
+      // 独立测试和缺少安装元数据的平台仍可使用首页。
+    }
   }
 
   /// 读取首页右上角需要的已登录头像；网络错误时保留主题色默认图标。
   Future<void> _reloadHomeSession() async {
     final int generation = ++_accountReloadGeneration;
-    final BilibiliSessionState session;
+    BilibiliSessionState session;
     try {
       session = await _authService.loadCurrentSession();
     } catch (_) {
-      if (!mounted || generation != _accountReloadGeneration) {
-        return;
-      }
-      setState(() => _homeSession = const BilibiliSessionState.networkError());
-      return;
+      session = const BilibiliSessionState.networkError();
     }
     if (!mounted || generation != _accountReloadGeneration) {
       return;
     }
     setState(() => _homeSession = session);
+    widget.onSessionChanged?.call(session);
   }
 
   /// 页面销毁时解除应用生命周期监听，避免旧首页继续响应前后台事件。
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    LearningListService.revision.removeListener(_onLearningListChanged);
     super.dispose();
   }
 
@@ -146,8 +184,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     FocusVideoLauncher.open(context, session);
   }
 
-  /// 打开完整学习清单，返回首页后重新读取播放器或管理页可能更新的任务。
+  /// 主框架内切换到学习页，独立调用时沿用原清单路由。
   Future<void> _openLearningList() async {
+    final navigation = MainShellScope.maybeOf(context);
+    if (navigation != null) {
+      navigation.selectDestination(ShellDestination.learning);
+      return;
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         // 清单页面构建函数复用首页同一服务，保证测试和返回刷新使用同一数据源。
@@ -188,6 +231,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// 创建只突出一条当前学习任务的首页卡片，并保留完整清单入口。
   Widget _buildContinueLearningCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
+    final preferences = VisualPreferencesScope.maybeOf(context)?.preferences;
     if (_learningListLoading) {
       return const Card(
         key: Key('continue-learning-loading'),
@@ -208,7 +254,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     final LearningListEntry? entry = _continueLearningEntry;
     if (entry == null) {
-      return Card(
+      return V7CeramicCard(
         key: const Key('continue-learning-empty'),
         child: Padding(
           padding: const EdgeInsets.all(18),
@@ -218,6 +264,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               const SizedBox(width: 10),
               const Expanded(child: Text('继续学习\n还没有未完成的学习任务。')),
               TextButton(
+                key: const Key('home-open-learning-list'),
                 // 查看清单函数打开统一管理页面，方便用户确认已完成任务。
                 onPressed: () => unawaited(_openLearningList()),
                 child: const Text('学习清单'),
@@ -228,83 +275,109 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
     }
     final double progress = entry.duration > Duration.zero
-        ? (entry.position.inMilliseconds / entry.duration.inMilliseconds)
+        ? (entry.position.inMicroseconds / entry.duration.inMicroseconds)
               .clamp(0, 1)
               .toDouble()
         : 0;
-    return Card(
+    return V7CeramicCard(
       key: const Key('continue-learning-card'),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(
-                  Icons.play_circle_fill_rounded,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '继续学习',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
+      radius: 20,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          V7SectionHeader(
+            title: '继续学习',
+            icon: Icons.play_circle_outline_rounded,
+            trailing: IconButton(
+              key: const Key('home-open-learning-list'),
+              tooltip: '查看学习清单',
+              onPressed: () => unawaited(_openLearningList()),
+              icon: const Icon(Icons.menu_book_outlined),
+            ),
+          ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              _buildCover(entry, tokens),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
                     ),
-                  ),
+                    Text(
+                      'P${entry.partPageNumber} ${entry.partTitle}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: tokens.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
-                TextButton(
-                  key: const Key('home-open-learning-list'),
-                  // 完整清单函数不在首页堆叠多条任务，只在需要时打开管理页。
-                  onPressed: () => unawaited(_openLearningList()),
-                  child: const Text('查看清单'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              entry.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(
-                context,
-              ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'P${entry.partPageNumber} ${entry.partTitle} · ${entry.status.label}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+              ),
+            ],
+          ),
+          if (preferences?.showCoverProgress ?? true) ...[
             const SizedBox(height: 10),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: LinearProgressIndicator(
-                    value: progress,
-                    minHeight: 7,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  '${_formatPosition(entry.position)} / ${_formatPosition(entry.duration)}',
-                  style: Theme.of(context).textTheme.labelSmall,
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              key: const Key('home-continue-learning'),
-              // 继续按钮函数查询视频最新详情，再交给播放器恢复任务位置。
-              onPressed: () => unawaited(_continueLearning(entry)),
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('继续学习'),
+            LinearProgressIndicator(
+              value: progress,
+              minHeight: 4,
+              borderRadius: BorderRadius.circular(999),
             ),
           ],
-        ),
+          const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(
+                '${_formatPosition(entry.position)} / '
+                '${_formatPosition(entry.duration)}',
+                style: v7TabularFiguresStyle(
+                  theme.textTheme.labelSmall,
+                  enabled: preferences?.tabularTime ?? true,
+                ),
+              ),
+              V7PrimaryButton(
+                key: const Key('home-continue-learning'),
+                onPressed: () => unawaited(_continueLearning(entry)),
+                child: const Text('继续播放'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 使用学习清单保存的封面，缺图时仍维持相同尺寸。
+  Widget _buildCover(LearningListEntry entry, V7ThemeTokens tokens) {
+    final placeholder = ColoredBox(
+      color: tokens.surfaceSubtle,
+      child: Icon(Icons.ondemand_video_outlined, color: tokens.textSecondary),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        width: 72,
+        height: 44,
+        child: entry.thumbnailUrl.trim().isEmpty
+            ? placeholder
+            : AppNetworkImage(
+                imageUrl: entry.thumbnailUrl,
+                imageVariant: .cover16x9,
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                errorWidget: (_, _, _) => placeholder,
+              ),
       ),
     );
   }
@@ -320,6 +393,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         subscriptionService: widget.subscriptionService,
         onOpenVideo: widget.onSearchRequested,
         onOpenProfile: widget.onProfileRequested,
+        onOpenNavigation: widget.onOpenNavigation,
         profileAvatarUrl: _homeSession.isActive
             ? _homeSession.account?.avatarUrl
             : null,
@@ -327,6 +401,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         onOpenLinkedVideo: (FocusSession session) =>
             _openLinkedVideo(context, session),
         continueLearningCard: _buildContinueLearningCard(context),
+        showContinueInWorkspaceHero: _continueLearningEntry != null,
+        todayPendingCount: _todayPendingCount,
+        betaLabel: _betaLabel,
         onOpenLearningList: () => unawaited(_openLearningList()),
       ),
     );

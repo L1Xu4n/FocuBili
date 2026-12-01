@@ -1,5 +1,7 @@
 part of 'focus_dashboard.dart';
 
+const _continueLearningCardId = 'home.continue_learning';
+
 /// 统一登记首页下方卡片；新增功能只需在登记表追加一个稳定编号。
 extension _FocusDashboardHomeCards on _FocusDashboardState {
   /// 始终登记全部编号，暂时不可用的卡片只暂停显示而不删除用户顺序。
@@ -10,12 +12,14 @@ extension _FocusDashboardHomeCards on _FocusDashboardState {
     final bool ready = widget.controller.isReady;
     return <DashboardCardDefinition>[
       DashboardCardDefinition(
-        id: 'home.continue_learning',
+        id: _continueLearningCardId,
         title: '继续学习',
         icon: Icons.play_circle_outline_rounded,
         available: widget.continueLearningCard != null,
-        // 继续学习构建函数复用外层服务维护的加载、空状态和任务卡片。
-        builder: (_) => widget.continueLearningCard ?? const SizedBox.shrink(),
+        // 折叠时欢迎区突出唯一续学卡，展开后交回此卡片位置。
+        builder: (_) => _showWorkspaceContinuePreview
+            ? const SizedBox.shrink()
+            : widget.continueLearningCard ?? const SizedBox.shrink(),
       ),
       DashboardCardDefinition(
         id: 'home.focus_finished',

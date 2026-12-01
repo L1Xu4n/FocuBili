@@ -333,7 +333,7 @@ class _PurchasedCoursesPageState extends State<PurchasedCoursesPage>
                                 const SizedBox(height: 4),
                               ],
                               Text(
-                                '仅显示当前账号的已购课堂。播放权限由 B站校验，本机进度与时间点笔记可在播放器内使用。',
+                                '仅显示当前账号的已购课堂，播放权限由 B 站校验。',
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
                             ],

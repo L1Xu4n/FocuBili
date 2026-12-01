@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'v7_palette.dart';
+
 /// 集中保存应用主题，避免每个页面重复定义颜色和控件样式。
 abstract final class AppTheme {
   static const Color _brandColor = Color(0xFF1677FF);
@@ -36,81 +38,172 @@ abstract final class AppTheme {
     return _buildTheme(Brightness.dark, seedColor);
   }
 
-  /// Preserves a chosen accent's chroma while meeting text contrast on its surface.
-  static Color _accessibleAccent(
-    Color seed,
-    Color surface,
-    Brightness brightness,
-  ) {
-    final target = brightness == Brightness.dark ? Colors.white : Colors.black;
-    final background = surface.computeLuminance();
-    for (var step = 0; step <= 20; step++) {
-      final candidate = Color.lerp(seed, target, step / 20)!;
-      final luminance = candidate.computeLuminance();
-      final contrast = luminance > background
-          ? (luminance + 0.05) / (background + 0.05)
-          : (background + 0.05) / (luminance + 0.05);
-      if (contrast >= 4.5) return candidate;
-    }
-    return target;
-  }
-
-  /// 根据明暗模式生成共享的圆角、颜色和导航栏样式。
+  /// 将 V7 的颜色角色应用到原有 Material 3 控件。
   static ThemeData _buildTheme(Brightness brightness, Color seedColor) {
-    ColorScheme colors = ColorScheme.fromSeed(
-      seedColor: seedColor,
+    final tokens = V7ThemeTokens.resolve(
       brightness: brightness,
-      dynamicSchemeVariant: seedColor == _brandColor
-          ? DynamicSchemeVariant.tonalSpot
-          : DynamicSchemeVariant.fidelity,
+      seedColor: seedColor,
     );
-    if (seedColor != _brandColor) {
-      final accent = _accessibleAccent(seedColor, colors.surface, brightness);
-      colors = colors.copyWith(
-        primary: accent,
-        onPrimary: accent.computeLuminance() > 0.179
-            ? Colors.black
-            : Colors.white,
-      );
-    }
+    final subtle = Color.alphaBlend(tokens.surfaceSubtle, tokens.surface);
+    final hover = Color.alphaBlend(tokens.surfaceHover, tokens.surface);
+    final accentContainer = Color.alphaBlend(tokens.accentSoft, tokens.surface);
+    final dark = brightness == Brightness.dark;
+    final colors =
+        ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: brightness,
+          dynamicSchemeVariant: seedColor == _brandColor
+              ? DynamicSchemeVariant.tonalSpot
+              : DynamicSchemeVariant.fidelity,
+        ).copyWith(
+          primary: tokens.accentText,
+          onPrimary: tokens.accentText.computeLuminance() > 0.179
+              ? Colors.black
+              : Colors.white,
+          primaryContainer: accentContainer,
+          onPrimaryContainer: tokens.accentText,
+          secondaryContainer: accentContainer,
+          onSecondaryContainer: tokens.accentText,
+          surface: tokens.surface,
+          onSurface: tokens.text,
+          onSurfaceVariant: tokens.textSecondary,
+          surfaceDim: tokens.railBg,
+          surfaceBright: dark ? hover : tokens.surface,
+          surfaceContainerLowest: dark ? tokens.railBg : tokens.surface,
+          surfaceContainerLow: dark ? tokens.bg : tokens.railBg,
+          surfaceContainer: dark ? tokens.surface : subtle,
+          surfaceContainerHigh: dark ? subtle : hover,
+          surfaceContainerHighest: hover,
+          outline: tokens.borderStrong,
+          outlineVariant: tokens.border,
+          surfaceTint: tokens.accent,
+          error: tokens.danger,
+          onError: dark ? Colors.black : Colors.white,
+          errorContainer: Color.alphaBlend(tokens.dangerSoft, tokens.surface),
+          onErrorContainer: tokens.danger,
+        );
+    final cardRadius = BorderRadius.circular(16);
+    final inputRadius = BorderRadius.circular(12);
+    final inputBorder = OutlineInputBorder(
+      borderRadius: inputRadius,
+      borderSide: BorderSide.none,
+    );
+    final navigationIndicator = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(12),
+    );
     return ThemeData(
       useMaterial3: true,
       colorScheme: colors,
-      extensions: <ThemeExtension<dynamic>>[
+      extensions: [
         AppThemeAccent(seedColor: seedColor),
+        tokens,
       ],
-      scaffoldBackgroundColor: colors.surface,
+      scaffoldBackgroundColor: tokens.bg,
       switchTheme: SwitchThemeData(
-        // 开关滑块独立配色，深色粉色主题也使用柔白圆圈而非黑色前景。
         thumbColor: WidgetStateProperty.resolveWith<Color>((states) {
           if (states.contains(WidgetState.disabled)) {
-            return colors.onSurface.withValues(alpha: 0.38);
+            return tokens.text.withValues(alpha: 0.38);
           }
           return states.contains(WidgetState.selected)
               ? const Color(0xFFFFF8F2)
-              : colors.onSurfaceVariant;
+              : tokens.textSecondary;
+        }),
+        trackColor: WidgetStateProperty.resolveWith<Color?>((states) {
+          if (states.contains(WidgetState.disabled)) return null;
+          return states.contains(WidgetState.selected)
+              ? tokens.buttonFill
+              : hover;
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith<Color?>((states) {
+          if (states.contains(WidgetState.disabled)) return null;
+          return states.contains(WidgetState.selected)
+              ? Colors.transparent
+              : tokens.borderStrong;
         }),
       ),
       cardTheme: CardThemeData(
         elevation: 0,
-        color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        color: tokens.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: cardRadius,
+          side: BorderSide(color: tokens.border),
+        ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: colors.surfaceContainerHighest.withValues(alpha: 0.45),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(18),
-          borderSide: BorderSide.none,
+        fillColor: subtle,
+        hintStyle: TextStyle(color: tokens.textSecondary),
+        border: inputBorder,
+        focusedBorder: inputBorder.copyWith(
+          borderSide: BorderSide(color: tokens.accentText, width: 1.5),
         ),
       ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: tokens.accentText,
+        selectionColor: tokens.accentBorder,
+        selectionHandleColor: tokens.accentText,
+      ),
       appBarTheme: AppBarTheme(
+        backgroundColor: tokens.bg,
+        surfaceTintColor: Colors.transparent,
         systemOverlayStyle: systemOverlayStyle(brightness),
+      ),
+      navigationRailTheme: NavigationRailThemeData(
+        backgroundColor: tokens.railBg,
+        indicatorColor: tokens.accentSoft,
+        indicatorShape: navigationIndicator,
+        selectedIconTheme: IconThemeData(color: tokens.accentText),
+        unselectedIconTheme: IconThemeData(color: tokens.textSecondary),
+        selectedLabelTextStyle: TextStyle(color: tokens.accentText),
+        unselectedLabelTextStyle: TextStyle(color: tokens.textSecondary),
       ),
       navigationBarTheme: NavigationBarThemeData(
         height: 72,
-        indicatorShape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+        backgroundColor: tokens.railBg,
+        surfaceTintColor: Colors.transparent,
+        indicatorColor: tokens.accentSoft,
+        indicatorShape: navigationIndicator,
+        iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((states) {
+          return IconThemeData(
+            color: states.contains(WidgetState.selected)
+                ? tokens.accentText
+                : tokens.textSecondary,
+          );
+        }),
+        labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>((states) {
+          return TextStyle(
+            color: states.contains(WidgetState.selected)
+                ? tokens.accentText
+                : tokens.textSecondary,
+          );
+        }),
+      ),
+      filledButtonTheme: const FilledButtonThemeData(
+        style: ButtonStyle(
+          elevation: WidgetStatePropertyAll(0),
+          shape: WidgetStatePropertyAll(StadiumBorder()),
+          surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: subtle,
+        selectedColor: accentContainer,
+        side: BorderSide(color: tokens.border),
+        shape: const StadiumBorder(),
+      ),
+      dividerTheme: DividerThemeData(color: tokens.border, thickness: 1),
+      dialogTheme: DialogThemeData(
+        backgroundColor: tokens.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: cardRadius),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: tokens.surface,
+        surfaceTintColor: Colors.transparent,
+        dragHandleColor: tokens.borderStrong,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: cardRadius.topLeft),
         ),
       ),
     );

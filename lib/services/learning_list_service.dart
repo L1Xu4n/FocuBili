@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/learning_course_summary.dart';
 import '../models/learning_list_entry.dart';
 import '../models/learning_subject_folder.dart';
 import '../models/video_preview.dart';
@@ -24,6 +26,18 @@ class LearningListService {
   static const String _storageKey = 'focubili_learning_list_v2';
   static const String _newestFirstKey = 'focubili_learning_list_newest_first';
   static const String _legacyStorageKey = 'focubili_learning_list_v1';
+  static const String _todaySeededKey = 'learning_list.today_seeded_v2';
+
+  /// 各清单服务实例共享已成功保存的版本号。
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// 将时间换成本地自然日键。
+  static String dayKeyFor(DateTime date) {
+    final local = date.toLocal();
+    return '${local.year.toString().padLeft(4, '0')}-'
+        '${local.month.toString().padLeft(2, '0')}-'
+        '${local.day.toString().padLeft(2, '0')}';
+  }
 
   /// 限制本机最多保存的任务数，避免长期使用后偏好设置无限增长。
   static const int maximumEntries = 100;
@@ -55,6 +69,7 @@ class LearningListService {
   Future<bool> loadNewestFirst() async =>
       (await _preferencesLoader()).getBool(_newestFirstKey) ?? false;
 
+  /// 保存排序偏好并通知各清单视图刷新。
   Future<void> saveNewestFirst(bool value) => _serialized(() async {
     final preferences = await _preferencesLoader();
     try {
@@ -65,6 +80,7 @@ class LearningListService {
       await preferences.reload();
       rethrow;
     }
+    revision.value++;
   });
 
   /// 一次读取分组与条目，损坏数据不覆盖磁盘原值。
@@ -255,6 +271,117 @@ class LearningListService {
       }
     }
     return null;
+  }
+
+  /// 安排或移出指定分 P，保留课程、进度和分组。
+  Future<LearningListState> setPlannedForDay(String stableId, String? dayKey) =>
+      _serialized(() async {
+        if (dayKey != null && !LearningListEntry.isValidPlannedDayKey(dayKey)) {
+          throw ArgumentError.value(dayKey, 'dayKey', '需要有效的 YYYY-MM-DD');
+        }
+        return _setPlannedForDay(await _loadStateStrict(), stableId, dayKey);
+      });
+
+  /// 显式设置一条分 P 的学习状态，重复调用或条目已被移除时不写入。
+  Future<LearningListState> setEntryStatus(
+    String stableId,
+    LearningListStatus status,
+  ) => _serialized(() async {
+    final state = await _loadStateStrict();
+    return _updateEntry(state, stableId, (entry) {
+      return entry.status == status
+          ? entry
+          : entry.copyWith(status: status, updatedAt: DateTime.now());
+    });
+  });
+
+  /// 首次尝试只安排当前续学任务，此后尊重用户清空今日队列的决定。
+  Future<LearningListState> ensureInitialTodaySeed({DateTime? now}) =>
+      _serialized(() async {
+        final prefs = await _preferencesLoader();
+        final state = await _loadStateStrict();
+        if (prefs.get(_todaySeededKey) == true) return state;
+        final today = dayKeyFor(now ?? DateTime.now());
+        final task = currentTask(state.entries);
+        final updated =
+            task != null && !state.entries.any((e) => e.plannedDayKey == today)
+            ? await _setPlannedForDay(state, task.stableId, today)
+            : state;
+        try {
+          if (!await prefs.setBool(_todaySeededKey, true)) {
+            throw const LearningListStorageException();
+          }
+        } catch (_) {
+          await prefs.reload();
+          rethrow;
+        }
+        return updated;
+      });
+
+  /// 按本地自然日筛选并沿用清单排序，包括当天已完成的分 P。
+  List<LearningListEntry> projectTodayEntries(
+    List<LearningListEntry> entries, {
+    DateTime? now,
+  }) {
+    final today = dayKeyFor(now ?? DateTime.now());
+    final projected = entries.where((e) => e.plannedDayKey == today).toList();
+    _sortEntries(projected);
+    return List.unmodifiable(projected);
+  }
+
+  /// 按 BV 聚合传入分 P；调用方可以先按学科筛选。
+  List<LearningCourseSummary> groupByCourse(
+    List<LearningListEntry> entries, {
+    DateTime? now,
+  }) {
+    final sorted = List<LearningListEntry>.of(entries);
+    _sortEntries(sorted);
+    final groups = <String, List<LearningListEntry>>{};
+    for (final entry in sorted) {
+      (groups[entry.bvid] ??= []).add(entry);
+    }
+    final today = dayKeyFor(now ?? DateTime.now());
+    return List.unmodifiable([
+      for (final group in groups.values)
+        LearningCourseSummary(entries: group, dayKey: today),
+    ]);
+  }
+
+  /// 在同一个写入队列内修改日期，跳过相同日期。
+  Future<LearningListState> _setPlannedForDay(
+    LearningListState state,
+    String stableId,
+    String? dayKey,
+  ) => _updateEntry(state, stableId, (entry) {
+    return entry.plannedDayKey == dayKey
+        ? entry
+        : entry.copyWith(
+            plannedDayKey: dayKey,
+            clearPlannedDayKey: dayKey == null,
+          );
+  });
+
+  /// 只保存确实变更的一条任务，并重新应用现有排序。
+  Future<LearningListState> _updateEntry(
+    LearningListState state,
+    String stableId,
+    LearningListEntry Function(LearningListEntry) update,
+  ) async {
+    final index = state.entries.indexWhere(
+      (entry) => entry.stableId == stableId,
+    );
+    if (index < 0) return state;
+    final previous = state.entries[index];
+    final entry = update(previous);
+    if (identical(entry, previous)) return state;
+    final entries = List<LearningListEntry>.of(state.entries)..[index] = entry;
+    _sortEntries(entries);
+    final updated = LearningListState(
+      entries: List.unmodifiable(entries),
+      folders: state.folders,
+    );
+    await _writeState(updated);
+    return updated;
   }
 
   /// 在已读取列表中查找指定视频与 CID 的独立学习任务。
@@ -472,12 +599,18 @@ class LearningListService {
     if (index < 0) {
       return List<LearningListEntry>.unmodifiable(entries);
     }
-    entries[index] = entries[index].copyWith(
+    final entry = entries[index];
+    entries[index] = entry.copyWith(
       partPageNumber: part.pageNumber,
       partTitle: part.title.trim(),
       position: _clampPosition(position, part.duration),
       duration: part.duration,
-      status: status,
+      // 播放器可能在结算写入后收到旧快照，学习中状态不能覆盖已完成。
+      status:
+          status == LearningListStatus.learning &&
+              entry.status == LearningListStatus.completed
+          ? null
+          : status,
       updatedAt: DateTime.now(),
     );
     return _saveEntries(entries);
@@ -729,6 +862,7 @@ class LearningListService {
     );
   }
 
+  /// 写入并回读验证后，发出一次清单变更通知。
   Future<void> _writeState(
     LearningListState state, {
     SharedPreferences? preferences,
@@ -756,6 +890,7 @@ class LearningListService {
       await target.reload();
       throw const LearningListStorageException();
     }
+    revision.value++;
   }
 
   LearningListState _decodeState(String? raw) {

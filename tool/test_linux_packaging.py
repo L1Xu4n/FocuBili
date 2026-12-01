@@ -128,15 +128,16 @@ class LinuxPackagingTest(unittest.TestCase):
         self.assertNotIn('GLIBC_2.38', runner_symbols)
 
     def test_beta_version_is_preserved(self):
-        root = self.project()
-        binary = root / 'build/linux/x64/release/bundle/focubili'
-        shutil.copy('/bin/true', binary)
-        version = '1.9.0~beta.1+32'
-        result = self.package(root, FOCUBILI_PACKAGE_VERSION=version)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        deb = root / f'build/linux-packages/FocuBili-v{version}-linux-amd64.deb'
-        self.assertEqual(subprocess.check_output(
-            ['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip(), version)
+        for version in ('1.9.0~beta.1+32', '2.0.0~beta.1+2039'):
+            with self.subTest(version=version):
+                root = self.project()
+                binary = root / 'build/linux/x64/release/bundle/focubili'
+                shutil.copy('/bin/true', binary)
+                result = self.package(root, FOCUBILI_PACKAGE_VERSION=version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                deb = root / f'build/linux-packages/FocuBili-v{version}-linux-amd64.deb'
+                self.assertEqual(subprocess.check_output(
+                    ['dpkg-deb', '-f', str(deb), 'Version'], text=True).strip(), version)
 
     def test_missing_private_library_stops_packaging(self):
         root = self.project()

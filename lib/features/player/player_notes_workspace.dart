@@ -963,7 +963,7 @@ mixin _PlayerNotesWorkspace on State<PlayerPage> {
 
   /// 创建播放器笔记编辑器，并把保存、删除、画面选择等操作连接到本机服务。
   Widget _buildVideoNoteComposer({required bool compact}) {
-    return VideoNoteComposer(
+    final composer = VideoNoteComposer(
       key: ValueKey<int>(_noteDraftRevision),
       titleController: _noteTitleController,
       bodyController: _noteBodyController,
@@ -994,6 +994,69 @@ mixin _PlayerNotesWorkspace on State<PlayerPage> {
           : () => unawaited(_deleteEditingVideoNote()),
       compact: compact,
       borderless: true,
+    );
+    return V7CeramicCard(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+      radius: 14,
+      child: Theme(
+        data: _noteWorkspaceTheme(),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // The compact header already shows the part and timestamp.
+            if (!compact) _buildNoteWorkspaceBadges(),
+            composer,
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 用陶瓷表面和主题强调色统一笔记列表与编辑器。
+  ThemeData _noteWorkspaceTheme() {
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
+    return theme.copyWith(
+      colorScheme: theme.colorScheme.copyWith(
+        primary: tokens.accentText,
+        primaryContainer: Color.alphaBlend(tokens.accentSoft, tokens.surface),
+        onPrimaryContainer: tokens.accentText,
+        surfaceContainerLow: tokens.surface,
+        surfaceContainerHighest: tokens.surfaceSubtle,
+      ),
+      textSelectionTheme: theme.textSelectionTheme.copyWith(
+        cursorColor: tokens.accentText,
+        selectionColor: tokens.accentBorder,
+        selectionHandleColor: tokens.accentText,
+      ),
+      inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+        hintStyle: TextStyle(color: tokens.textMuted),
+      ),
+    );
+  }
+
+  /// 显示草稿绑定的分 P、时间点和正在进行的保存状态。
+  Widget _buildNoteWorkspaceBadges() {
+    final part = _findVideoNotePart(_notePartCid).pageNumber;
+    final position = formatVideoNotePosition(_notePosition);
+    final saving = _noteSaving || _noteAutoSaving;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 3,
+      children: [
+        V7PillChip(
+          key: const Key('note-workspace-anchor'),
+          label: 'P$part · $position',
+          icon: Icons.schedule_outlined,
+          compact: true,
+        ),
+        V7PillChip(
+          key: const Key('note-workspace-autosave'),
+          label: saving ? '保存中…' : '自动保存',
+          icon: Icons.save_outlined,
+          compact: true,
+        ),
+      ],
     );
   }
 
@@ -1067,12 +1130,15 @@ mixin _PlayerNotesWorkspace on State<PlayerPage> {
   Widget _buildInlineVideoNotesPanel() {
     return Material(
       key: const Key('portrait-video-notes-panel'),
-      color: Theme.of(context).colorScheme.surface,
+      color: V7ThemeTokens.of(context).bg,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
         child: Column(
           children: <Widget>[
-            _buildPortraitVideoNoteStrip(),
+            Theme(
+              data: _noteWorkspaceTheme(),
+              child: _buildPortraitVideoNoteStrip(),
+            ),
             const SizedBox(height: 5),
             Expanded(
               child: SingleChildScrollView(
@@ -1201,10 +1267,11 @@ mixin _PlayerNotesWorkspace on State<PlayerPage> {
     required bool showList,
     required double expandedListWidth,
   }) {
+    final tokens = V7ThemeTokens.of(context);
     return Material(
       key: const Key('fullscreen-video-notes-material'),
       elevation: 18,
-      color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.9),
+      color: tokens.bg.withValues(alpha: 0.96),
       borderRadius: BorderRadius.circular(18),
       clipBehavior: Clip.antiAlias,
       // Blank space inside the panel must not dismiss it.
@@ -1272,18 +1339,17 @@ mixin _PlayerNotesWorkspace on State<PlayerPage> {
                       Expanded(
                         child: TickerMode(
                           enabled: _notesOpen && !_notesParked,
-                          child: _buildFullscreenVideoNoteList(),
+                          child: Theme(
+                            data: _noteWorkspaceTheme(),
+                            child: _buildFullscreenVideoNoteList(),
+                          ),
                         ),
                       ),
                     ],
                   ],
                 ),
               ),
-            if (showList)
-              VerticalDivider(
-                width: 1,
-                color: Theme.of(context).colorScheme.outlineVariant,
-              ),
+            if (showList) VerticalDivider(width: 1, color: tokens.border),
             Expanded(
               child: SingleChildScrollView(
                 key: const Key('side-video-note-composer-scroll'),

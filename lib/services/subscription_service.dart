@@ -1196,18 +1196,18 @@ class SubscriptionService extends ChangeNotifier {
   }
 
   String get backgroundCheckLabel => _platform == AppPlatform.ios
-      ? 'iOS 后台自动检查（系统安排）'
+      ? '后台自动检查'
       : _platform.isDesktop
-      ? '应用运行时每小时检查（默认关闭）'
+      ? '应用运行时每小时检查'
       : _platform == AppPlatform.android
-      ? '后台每小时检查（默认关闭）'
-      : '原生后台检查（当前不可用）';
+      ? '后台每小时检查'
+      : '后台检查';
   String get backgroundCheckDescription => _platform == AppPlatform.ios
-      ? 'iOS 决定刷新时机，不保证每小时；系统禁止或未调度时仍在前台检查。强行退出后需重新打开。'
+      ? '由系统调度后台刷新，未调度时在前台检查。'
       : _platform.isDesktop
-      ? '失焦、最小化后仍可检查；仅在应用进程运行时有效，退出、休眠或系统挂起后不保证检查。不添加开机启动。'
+      ? '应用运行或最小化时每小时检查，退出后停止。'
       : _platform == AppPlatform.android
-      ? '使用 Android 系统任务。建议省电设为无限制、多任务加锁并开启自启动。系统可能延后执行。'
+      ? '每小时在后台检查更新，建议开启自启动并将省电设为无限制。'
       : '当前平台仅在启动、回到前台及前台运行时检查。';
 
   /// Optionally enable focus in the same transaction that saves the source.
@@ -1221,7 +1221,7 @@ class SubscriptionService extends ChangeNotifier {
       await _mutate(() {
         final isNew = !_sources.containsKey(source.key);
         if (isNew && _sources.length >= maxSources) {
-          throw StateError('最多 $maxSources 个订阅源，这是本测试版的请求保护值。');
+          throw StateError('最多 $maxSources 个订阅源。');
         }
         if (isNew) {
           _sources[source.key] = source;

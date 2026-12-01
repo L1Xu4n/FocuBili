@@ -180,6 +180,8 @@ void main() {
       {'app_update.ignored_release': '{"invalid":true}'},
       {'playback_preferences.double_tap_regions': '{"leftWidth":"bad"}'},
       {'dashboard.layout.home': '{"order":[1],"hidden":[]}'},
+      {'focus.pause_grace_minutes': 4},
+      {'appearance.show_unread_badge': 1},
     ]) {
       expect(
         () => service.parseSettings(
@@ -200,5 +202,26 @@ void main() {
     );
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getString('appearance.theme_mode'), 'dark');
+  });
+
+  // 新设置沿用普通 JSON 偏好往返，重置后仍可从导出恢复。
+  test('缓冲与三个外观偏好通过 JSON 白名单往返', () async {
+    const settings = {
+      'focus.pause_grace_minutes': 10,
+      'appearance.show_unread_badge': false,
+      'appearance.show_cover_progress': true,
+      'appearance.tabular_time': false,
+    };
+    await service.importSettings(settings);
+    final values = service.parseSettings(await service.exportSettings());
+    await service.resetSettings();
+    final preferences = await SharedPreferences.getInstance();
+    for (final key in settings.keys) {
+      expect(preferences.get(key), isNull);
+    }
+    await service.importSettings(values);
+    for (final entry in settings.entries) {
+      expect(preferences.get(entry.key), entry.value, reason: entry.key);
+    }
   });
 }

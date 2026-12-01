@@ -85,7 +85,7 @@ extension _PlayerPageView on _PlayerPageState {
               key: const Key('player-workspace-side-pane'),
               width: sidebarWidth,
               child: Material(
-                color: Theme.of(context).colorScheme.surface,
+                color: V7ThemeTokens.of(context).bg,
                 child: sideContent,
               ),
             ),
@@ -234,6 +234,109 @@ extension _PlayerPageView on _PlayerPageState {
     );
   }
 
+  /// Centers the audio cover and exposes the existing audio-mode switch.
+  Widget _buildAudioOnlyCover(BoxConstraints bounds) {
+    if (bounds.maxHeight < 130 || bounds.maxWidth < 240) {
+      return IgnorePointer(child: _buildListeningSurface());
+    }
+    final tokens = V7ThemeTokens.of(context);
+    final compact = bounds.maxHeight < 290;
+    final coverSize = compact ? 58.0 : 112.0;
+    return Stack(
+      key: const Key('audio-only-surface'),
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(-.3, -.15),
+                radius: .85,
+                colors: [
+                  Color.alphaBlend(
+                    tokens.accent.withValues(alpha: .29),
+                    const Color(0xFF101621),
+                  ),
+                  const Color(0xFF0B0F17),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Center(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              compact ? 32 : 0,
+              16,
+              compact ? 58 : 0,
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IgnorePointer(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: _buildDetailImage(
+                        _activeVideo.thumbnailUrl,
+                        width: coverSize,
+                        height: coverSize,
+                        fit: BoxFit.cover,
+                        placeholderIcon: Icons.headphones_rounded,
+                        imageVariant: BilibiliImageVariant.cover16x9,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '正在听视频',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        _listeningProgress(),
+                        key: const Key('listening-time-progress'),
+                        style: _playerTimeStyle(
+                          const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      ),
+                      V7PrimaryButton(
+                        key: const Key('audio-only-return-video'),
+                        onPressed:
+                            _switchingListening ||
+                                _playbackService is! ListeningPlaybackService
+                            ? null
+                            : () => unawaited(_toggleAudioOnly()),
+                        child: const Text('返回看视频'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Uses the application appearance preference for playback timestamps.
+  TextStyle _playerTimeStyle(TextStyle style) => v7TabularFiguresStyle(
+    style,
+    enabled:
+        VisualPreferencesScope.maybeOf(context)?.preferences.tabularTime ??
+        true,
+  );
+
   /// 组合播放器与响应式页面，放大控制栏时为窄屏换行保留实际高度。
   Widget _buildPlayerPage(BuildContext context) {
     final controlSize = PlayerControlSize(_playbackPreferences.controlScale);
@@ -259,6 +362,8 @@ extension _PlayerPageView on _PlayerPageState {
         !_playbackSnapshot.isRestoringPosition &&
         !_partSelectorExpanded &&
         !_controlsLocked;
+    // Let each layout own its viewport so a switch rebuilds its semantics
+    // under the new parent. The page state continues to own playback.
     final Widget player = LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool workspacePlayer =
@@ -312,7 +417,7 @@ extension _PlayerPageView on _PlayerPageState {
                     !inPictureInPicture &&
                     _playbackSnapshot.phase != PlaybackPhase.error &&
                     _playbackSnapshot.phase != PlaybackPhase.loading)
-                  IgnorePointer(child: _buildListeningSurface()),
+                  _buildAudioOnlyCover(constraints),
                 if (_doubleTapSeekSeconds != 0 &&
                     _seekFeedback == null &&
                     !inPictureInPicture)
@@ -435,168 +540,182 @@ extension _PlayerPageView on _PlayerPageState {
                       top: false,
                       bottom: _fullscreen,
                       minimum: const EdgeInsets.fromLTRB(4, 0, 4, 2),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          if (_showControls &&
-                              !_controlsLocked &&
-                              !inPictureInPicture)
-                            _buildTimelineAnnotations(),
-                          _withTimelinePointerRegion(
-                            PlayerProgressSlider(
-                              scale: controlSize.scale,
-                              sliderKey: const Key('player-progress-slider'),
-                              value: _progress,
-                              duration: _playbackSnapshot.duration,
-                              bufferedRanges: _playbackSnapshot.bufferedRanges,
-                              onChangeStart: _startProgressDrag,
-                              onChanged: _updateProgressDrag,
-                              onChangeEnd: _finishProgressDrag,
-                            ),
-                          ),
-                          PlayerControlGroups(
-                            playbackControls: <Widget>[
-                              PlayerCompactIconButton(
+                      child: V7GlassBar(
+                        padding: EdgeInsets.zero,
+                        radius: 14,
+                        blur:
+                            _showControls &&
+                            !_controlsLocked &&
+                            !inPictureInPicture &&
+                            !MediaQuery.disableAnimationsOf(context),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            if (_showControls &&
+                                !_controlsLocked &&
+                                !inPictureInPicture)
+                              _buildTimelineAnnotations(),
+                            _withTimelinePointerRegion(
+                              PlayerProgressSlider(
                                 scale: controlSize.scale,
-                                key: const Key('play-pause-button'),
-                                // 左下角播放按钮函数向原生播放器发送播放或暂停命令。
-                                onPressed: _togglePlayback,
-                                icon: _playing
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                tooltip: _playing ? '暂停' : '播放',
+                                sliderKey: const Key('player-progress-slider'),
+                                value: _progress,
+                                duration: _playbackSnapshot.duration,
+                                bufferedRanges:
+                                    _playbackSnapshot.bufferedRanges,
+                                onChangeStart: _startProgressDrag,
+                                onChanged: _updateProgressDrag,
+                                onChangeEnd: _finishProgressDrag,
                               ),
-                              if (_hasPlaylistNavigation) ...<Widget>[
+                            ),
+                            PlayerControlGroups(
+                              playbackControls: <Widget>[
                                 PlayerCompactIconButton(
                                   scale: controlSize.scale,
-                                  key: const Key('previous-part-button'),
-                                  // 上一集函数切换到当前分P之前的一集。
-                                  onPressed: _playPreviousPart,
-                                  icon: Icons.skip_previous_rounded,
-                                  tooltip: '上一集',
+                                  key: const Key('play-pause-button'),
+                                  // 左下角播放按钮函数向原生播放器发送播放或暂停命令。
+                                  onPressed: _togglePlayback,
+                                  icon: _playing
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  tooltip: _playing ? '暂停' : '播放',
                                 ),
-                                PlayerCompactIconButton(
-                                  scale: controlSize.scale,
-                                  key: const Key('next-part-button'),
-                                  // 下一集函数切换到当前分P之后的一集。
-                                  onPressed: _playNextPart,
-                                  icon: Icons.skip_next_rounded,
-                                  tooltip: '下一集',
-                                ),
-                              ],
-                              Padding(
-                                padding: const EdgeInsets.only(left: 2),
-                                child: Text(
-                                  _formatProgress(),
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: controlSize.labelFont,
+                                if (_hasPlaylistNavigation) ...<Widget>[
+                                  PlayerCompactIconButton(
+                                    scale: controlSize.scale,
+                                    key: const Key('previous-part-button'),
+                                    // 上一集函数切换到当前分P之前的一集。
+                                    onPressed: _playPreviousPart,
+                                    icon: Icons.skip_previous_rounded,
+                                    tooltip: '上一集',
+                                  ),
+                                  PlayerCompactIconButton(
+                                    scale: controlSize.scale,
+                                    key: const Key('next-part-button'),
+                                    // 下一集函数切换到当前分P之后的一集。
+                                    onPressed: _playNextPart,
+                                    icon: Icons.skip_next_rounded,
+                                    tooltip: '下一集',
+                                  ),
+                                ],
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 2),
+                                  child: Text(
+                                    _formatProgress(),
+                                    style: _playerTimeStyle(
+                                      TextStyle(
+                                        color: Colors.white,
+                                        fontSize: controlSize.labelFont,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
-                            displayControls: <Widget>[
-                              if (_fullscreen && _activeVideo.parts.length > 1)
-                                PlayerPartSelectorButton(
-                                  scale: controlSize.scale,
-                                  key: const Key('part-selector-button'),
-                                  // 选集按钮函数只在横屏显示右侧双列面板。
-                                  onPressed: _openPartSelector,
-                                ),
-                              if (!_playbackSnapshot.audioOnly)
+                              ],
+                              displayControls: <Widget>[
+                                if (_fullscreen &&
+                                    _activeVideo.parts.length > 1)
+                                  PlayerPartSelectorButton(
+                                    scale: controlSize.scale,
+                                    key: const Key('part-selector-button'),
+                                    // 选集按钮函数只在横屏显示右侧双列面板。
+                                    onPressed: _openPartSelector,
+                                  ),
+                                if (!_playbackSnapshot.audioOnly)
+                                  SizedBox(
+                                    height: controlSize.button,
+                                    child: PopupMenuButton<int>(
+                                      key: const Key('quality-menu'),
+                                      initialValue: _playingOffline
+                                          ? _PlayerPlaybackSession
+                                                ._localCacheQuality
+                                          : _currentQuality,
+                                      tooltip: '清晰度',
+                                      padding: EdgeInsets.zero,
+                                      // 菜单使用短动画，避免点击控制项后仍感觉慢半拍。
+                                      popUpAnimationStyle:
+                                          _PlayerControlsCoordinator
+                                              ._playerPopupMenuAnimationStyle,
+                                      // 清晰度菜单选择函数保留进度后重新请求播放源。
+                                      onSelected: (int quality) =>
+                                          unawaited(_changeQuality(quality)),
+                                      // 清晰度菜单构建函数使用原生接口实际返回的档位。
+                                      itemBuilder: (BuildContext context) {
+                                        return [
+                                          if (_currentVideoDownloaded ||
+                                              _playingOffline)
+                                            const PopupMenuItem<int>(
+                                              key: Key('quality-local-cache'),
+                                              value: _PlayerPlaybackSession
+                                                  ._localCacheQuality,
+                                              child: Text('本地缓存'),
+                                            ),
+                                          ..._availableQualities.map(
+                                            (PlaybackQuality quality) =>
+                                                PopupMenuItem<int>(
+                                                  key: Key(
+                                                    'quality-${quality.id}',
+                                                  ),
+                                                  value: quality.id,
+                                                  child: Text(quality.label),
+                                                ),
+                                          ),
+                                        ];
+                                      },
+                                      child: PlayerControlLabel(
+                                        scale: controlSize.scale,
+                                        text: _currentQualityLabel(),
+                                      ),
+                                    ),
+                                  ),
                                 SizedBox(
                                   height: controlSize.button,
-                                  child: PopupMenuButton<int>(
-                                    key: const Key('quality-menu'),
-                                    initialValue: _playingOffline
-                                        ? _PlayerPlaybackSession
-                                              ._localCacheQuality
-                                        : _currentQuality,
-                                    tooltip: '清晰度',
+                                  child: PopupMenuButton<double>(
+                                    key: const Key('speed-menu'),
+                                    initialValue: _playbackSpeed,
+                                    tooltip: '播放倍速',
                                     padding: EdgeInsets.zero,
                                     // 菜单使用短动画，避免点击控制项后仍感觉慢半拍。
                                     popUpAnimationStyle:
                                         _PlayerControlsCoordinator
                                             ._playerPopupMenuAnimationStyle,
-                                    // 清晰度菜单选择函数保留进度后重新请求播放源。
-                                    onSelected: (int quality) =>
-                                        unawaited(_changeQuality(quality)),
-                                    // 清晰度菜单构建函数使用原生接口实际返回的档位。
+                                    // 倍速菜单选择函数把用户选择交给原生播放器。
+                                    onSelected: (double speed) =>
+                                        unawaited(_changePlaybackSpeed(speed)),
+                                    // 倍速菜单读取本机自定义档位，始终保留 1x。
                                     itemBuilder: (BuildContext context) {
-                                      return [
-                                        if (_currentVideoDownloaded ||
-                                            _playingOffline)
-                                          const PopupMenuItem<int>(
-                                            key: Key('quality-local-cache'),
-                                            value: _PlayerPlaybackSession
-                                                ._localCacheQuality,
-                                            child: Text('本地缓存'),
-                                          ),
-                                        ..._availableQualities.map(
-                                          (PlaybackQuality quality) =>
-                                              PopupMenuItem<int>(
-                                                key: Key(
-                                                  'quality-${quality.id}',
+                                      return _playbackPreferences.playbackSpeeds
+                                          .map(
+                                            (double speed) =>
+                                                PopupMenuItem<double>(
+                                                  key: Key('speed-$speed'),
+                                                  value: speed,
+                                                  child: Text(
+                                                    _formatSpeed(speed),
+                                                  ),
                                                 ),
-                                                value: quality.id,
-                                                child: Text(quality.label),
-                                              ),
-                                        ),
-                                      ];
+                                          )
+                                          .toList(growable: false);
                                     },
                                     child: PlayerControlLabel(
                                       scale: controlSize.scale,
-                                      text: _currentQualityLabel(),
+                                      text: _formatSpeed(_playbackSpeed),
                                     ),
                                   ),
                                 ),
-                              SizedBox(
-                                height: controlSize.button,
-                                child: PopupMenuButton<double>(
-                                  key: const Key('speed-menu'),
-                                  initialValue: _playbackSpeed,
-                                  tooltip: '播放倍速',
-                                  padding: EdgeInsets.zero,
-                                  // 菜单使用短动画，避免点击控制项后仍感觉慢半拍。
-                                  popUpAnimationStyle:
-                                      _PlayerControlsCoordinator
-                                          ._playerPopupMenuAnimationStyle,
-                                  // 倍速菜单选择函数把用户选择交给原生播放器。
-                                  onSelected: (double speed) =>
-                                      unawaited(_changePlaybackSpeed(speed)),
-                                  // 倍速菜单读取本机自定义档位，始终保留 1x。
-                                  itemBuilder: (BuildContext context) {
-                                    return _playbackPreferences.playbackSpeeds
-                                        .map(
-                                          (double speed) =>
-                                              PopupMenuItem<double>(
-                                                key: Key('speed-$speed'),
-                                                value: speed,
-                                                child: Text(
-                                                  _formatSpeed(speed),
-                                                ),
-                                              ),
-                                        )
-                                        .toList(growable: false);
-                                  },
-                                  child: PlayerControlLabel(
-                                    scale: controlSize.scale,
-                                    text: _formatSpeed(_playbackSpeed),
-                                  ),
+                                PlayerCompactIconButton(
+                                  scale: controlSize.scale,
+                                  // 全屏按钮函数切换横屏沉浸状态。
+                                  onPressed: () =>
+                                      unawaited(_toggleFullscreen()),
+                                  icon: _fullscreen
+                                      ? Icons.fullscreen_exit_rounded
+                                      : Icons.fullscreen_rounded,
+                                  tooltip: _fullscreen ? '退出全屏' : '进入全屏',
                                 ),
-                              ),
-                              PlayerCompactIconButton(
-                                scale: controlSize.scale,
-                                // 全屏按钮函数切换横屏沉浸状态。
-                                onPressed: () => unawaited(_toggleFullscreen()),
-                                icon: _fullscreen
-                                    ? Icons.fullscreen_exit_rounded
-                                    : Icons.fullscreen_rounded,
-                                tooltip: _fullscreen ? '退出全屏' : '进入全屏',
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     desktopEdge: _DesktopControlsEdge.bottom,
@@ -753,7 +872,9 @@ extension _PlayerPageView on _PlayerPageState {
       );
     }
     final Scaffold pageScaffold = Scaffold(
-      backgroundColor: fullscreenLayout ? Colors.black : null,
+      backgroundColor: fullscreenLayout
+          ? Colors.black
+          : V7ThemeTokens.of(context).bg,
       body: SafeArea(
         top: !fullscreenLayout && !landscapeLayout,
         left: !fullscreenLayout,

@@ -96,7 +96,7 @@ void main() {
   test('正式包使用真实构建号，但 v1.9.0+32 保持原文件名', () {
     final String naming = File(
       'tool/release_asset_names.py',
-    ).readAsStringSync();
+    ).readAsStringSync().replaceAll('\r\n', '\n');
     expect(naming, contains('prefix = f"FocuBili-v{version}"'));
     expect(
       naming,

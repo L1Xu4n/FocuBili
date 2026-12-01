@@ -17,9 +17,7 @@ Future<void> handleDoNotDisturbAfterFocusStart(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
         title: const Text('请手动启动 Windows 系统专注'),
-        content: const Text(
-          'Windows 只允许获得微软专用授权的应用自动启动系统专注。焦点哔哩当前会保留计时，但需要你在 Windows“时钟”中手动开始系统专注；也可以先打开勿扰设置。',
-        ),
+        content: const Text('受系统限制，请前往 Windows“时钟”手动启动系统专注，或先调整勿扰设置。'),
         actions: <Widget>[
           TextButton(
             // 知道了按钮只关闭说明，当前焦点哔哩专注任务继续运行。
@@ -44,9 +42,7 @@ Future<void> handleDoNotDisturbAfterFocusStart(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
         title: const Text('需要勿扰模式权限'),
-        content: const Text(
-          '你已开启“专注状态将手机设为勿扰模式”。Android 要求你在特殊访问设置中允许焦点哔哩控制勿扰模式；每次开始专注都会重新检查。',
-        ),
+        content: const Text('请在系统设置中允许焦点哔哩控制勿扰模式。'),
         actions: <Widget>[
           TextButton(
             // 暂不授权函数保留专注任务，但本次不会修改手机的勿扰状态。

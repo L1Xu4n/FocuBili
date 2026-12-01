@@ -277,10 +277,10 @@ class _LoginPageState extends State<LoginPage> {
       children: <Widget>[
         Text(
           phoneMode
-              ? '手机号登录为默认入口。短信、人机验证和账号信息都在 B 站官方页面中填写。'
+              ? '短信、人机验证和账号信息均在 B 站官方页面填写。'
               : _isWindows
-              ? '密码不会交给 FocuBili。Windows 官方页面也支持短信和 QQ 登录。'
-              : '密码不会交给 FocuBili。账号、密码和人机验证都由 B 站官方页面直接处理。',
+              ? '密码不会交给 FocuBili，官方页面支持短信与 QQ 登录。'
+              : '账号、密码与验证均在 B 站官方页面完成，FocuBili 不接触密码。',
         ),
         const SizedBox(height: 14),
         FilledButton.icon(
@@ -422,10 +422,10 @@ class _LoginPageState extends State<LoginPage> {
             const SizedBox(height: 10),
             Text(
               _isLinux
-                  ? '说明：官方网页登录在隔离浏览器中完成，会话保存在系统密钥环；未配置或锁定的密钥环可能导致保存失败。'
+                  ? '网页登录会话保存在系统密钥环中。'
                   : _usesQrLogin
-                  ? '说明：Windows 密码登录仍在开发；扫码登录可用，成功会话通过 Windows 加密存储保护。'
-                  : '说明：当前原生手机号/密码接口尚未直接接入；这样可以避免 App 接触密码，并确保验证码由官方页面完成。',
+                  ? 'Windows 密码登录待开发，扫码登录会话经系统加密保存。'
+                  : '登录与验证均在 B 站官方页面完成，应用不接触密码。',
               style: TextStyle(fontSize: 12),
             ),
           ],

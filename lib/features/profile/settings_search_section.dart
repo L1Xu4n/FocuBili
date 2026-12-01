@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/settings_icon_slot.dart';
+import '../../core/widgets/v7_surface.dart';
+
 /// 设置的补充别名；页面标题和说明由组件自动读取，不依赖这张表登记。
 final _settingsAliases = <Key, String>{
   Key('enable-account-read-only'): '账号只读 点赞 投币 收藏 隐私',
@@ -20,6 +24,7 @@ final _settingsAliases = <Key, String>{
   Key('enable-note-markdown'): '笔记格式 富文本 纯文本 md 预览',
   Key('enable-two-finger-video-transform'): '启用双指缩放画面 全屏 拖动 双指双击恢复画面 播放器手势',
   Key('enable-focus-do-not-disturb'): '专注 勿扰 通知 Windows 系统专注',
+  Key('pause-grace-minutes'): '专注 视频暂停 思考 缓冲',
   Key('video-tag-mode'): '视频标签 默认展开 点击后展开 隐藏 播放器外观',
   Key('theme-mode-setting'): '主题模式 浅色 深色 跟随系统 外观',
   Key('ui-text-size-preference'): '界面文字大小 字体 字号 缩放 大屏 放大 text font scale',
@@ -38,15 +43,26 @@ class SettingsSearchSection extends StatelessWidget {
     required this.icon,
     required this.title,
     required List<Widget> children,
+    String? secondaryTitle,
+    List<Widget> secondaryChildren = const [],
     String query = '',
-  }) : items = children.where((item) => _matches(item, query)).toList();
+  }) : _primaryItems = children.where((item) => _matches(item, query)).toList(),
+       _secondaryItems = secondaryChildren
+           .where((item) => _matches(item, query))
+           .toList(),
+       _secondaryTitle = query.trim().isEmpty ? secondaryTitle : null;
 
   final IconData icon;
   final String title;
-  final List<Widget> items;
+  final List<Widget> _primaryItems;
+  final List<Widget> _secondaryItems;
+  final String? _secondaryTitle;
+
+  /// Returns all matching settings in their display order.
+  List<Widget> get items => [..._primaryItems, ..._secondaryItems];
 
   /// 让首页根据当前平台真正可见的结果决定是否显示无匹配提示。
-  bool get isEmpty => items.isEmpty;
+  bool get isEmpty => _primaryItems.isEmpty && _secondaryItems.isEmpty;
 
   /// 忽略大小写、空白和常见分隔符，让“播放暂停”匹配“播放 / 暂停”。
   static String _normalize(String text) =>
@@ -86,28 +102,83 @@ class SettingsSearchSection extends StatelessWidget {
     return terms.every(text.contains);
   }
 
-  /// 无结果不占空间；有结果保留分类标题、分隔线和实际可操作设置。
+  /// 搜索聚合到分类卡，浏览分类时在较宽的详情区并排呈现两组设置。
   @override
   Widget build(BuildContext context) {
     if (isEmpty) return const SizedBox.shrink();
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ListTile(
-          leading: Icon(icon),
-          title: Text(
-            title,
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
+    final secondaryTitle = _secondaryTitle;
+    if (secondaryTitle == null || _secondaryItems.isEmpty) {
+      return _buildCard(context, title, icon, items);
+    }
+    final primary = _buildCard(context, title, icon, _primaryItems);
+    final secondary = _buildCard(
+      context,
+      secondaryTitle,
+      null,
+      _secondaryItems,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 680 &&
+            MediaQuery.textScalerOf(context).scale(16) <= 20) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: primary),
+              const SizedBox(width: 16),
+              Expanded(child: secondary),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [primary, const SizedBox(height: 16), secondary],
+        );
+      },
+    );
+  }
+
+  /// 为真实设置行提供陶瓷表面和统一的文字、分隔线样式。
+  Widget _buildCard(
+    BuildContext context,
+    String heading,
+    IconData? headingIcon,
+    List<Widget> rows,
+  ) {
+    final tokens = V7ThemeTokens.of(context);
+    return V7CeramicCard(
+      child: ListTileTheme.merge(
+        textColor: tokens.text,
+        iconColor: tokens.textMuted,
+        horizontalTitleGap: 12,
+        minLeadingWidth: 28,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              child: Row(
+                children: [
+                  if (headingIcon != null) ...[
+                    SettingsIconSlot(icon: headingIcon),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(child: V7SectionHeader(title: heading)),
+                ],
+              ),
+            ),
+            for (final row in rows) ...[
+              Divider(
+                height: 1,
+                indent: 16,
+                endIndent: 16,
+                color: tokens.border,
+              ),
+              row,
+            ],
+          ],
         ),
-        const Divider(height: 1),
-        for (var index = 0; index < items.length; index++) ...[
-          items[index],
-          if (index < items.length - 1) const Divider(height: 1),
-        ],
-      ],
+      ),
     );
   }
 }

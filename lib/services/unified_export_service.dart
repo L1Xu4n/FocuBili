@@ -8,6 +8,7 @@ import '../models/video_note.dart';
 import '../models/player_overlay_data.dart';
 import '../platform/app_platform.dart';
 import 'app_behavior_preferences_service.dart';
+import 'focus_preferences_service.dart';
 import 'media_cache_service.dart';
 import 'native_playback_progress_export.dart';
 import 'subtitle_export_service.dart';
@@ -16,6 +17,7 @@ import 'playback_preferences_service.dart';
 import 'problem_diagnostics_service.dart';
 import 'subscription_service.dart';
 import 'settings_runtime_adapter.dart';
+import 'settings_transfer_service.dart';
 import 'video_note_export_service.dart';
 import 'video_note_service.dart';
 import 'video_tag_preferences.dart';
@@ -91,7 +93,14 @@ class UnifiedExportService {
   final AppPlatform _platform;
   final Future<Object?> Function() _nativePlaybackProgressLoader;
 
+  static const _validatedSettingsKeys = <String>{
+    FocusPreferencesService.pauseGraceMinutesKey,
+    'appearance.show_unread_badge',
+    'appearance.show_cover_progress',
+    'appearance.tabular_time',
+  };
   static const _settingsKeys = <String>{
+    ..._validatedSettingsKeys,
     'appearance.theme_mode',
     VideoTagPreferences.key,
     'appearance.theme_color',
@@ -196,6 +205,12 @@ class UnifiedExportService {
           key: prefs.get(key),
     };
     if (sections.contains(UnifiedExportSection.settings)) {
+      // 验证新增的可移植偏好，避免生成包含无效档位或开关的备份。
+      for (final key in _validatedSettingsKeys) {
+        if (captured.containsKey(key)) {
+          SettingsTransferService.validatePortableZipValue(key, captured[key]);
+        }
+      }
       final runtime = await _settingsRuntimeAdapter.readSettings();
       for (final key in DeviceSettingsRuntimeAdapter.subscriptionKeys) {
         if (runtime[key] is! bool) {

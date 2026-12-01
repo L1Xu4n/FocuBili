@@ -18,6 +18,7 @@ extension _PlayerTimelineView on _PlayerPageState {
     final showChapters = _showTimelineChapters;
     final showFlags = _showTimelineFlags;
     final range = _abRepeatRange;
+    final trackInset = collapsed ? 0.0 : PlayerTimelineGeometry.trackInset;
     if (!showChapters && !showFlags && range == null) {
       return const SizedBox.shrink();
     }
@@ -34,6 +35,7 @@ extension _PlayerTimelineView on _PlayerPageState {
               child: PlayerAbRepeatMarkers(
                 range: range,
                 duration: _displayDuration,
+                trackInset: trackInset,
               ),
             ),
           if (showFlags)
@@ -42,14 +44,13 @@ extension _PlayerTimelineView on _PlayerPageState {
               bvid: _activeVideo.bvid,
               cid: _currentPart.cid,
               duration: _displayDuration,
+              trackInset: trackInset,
               // 旗标回调打开现有工作区，不自动跳转播放位置。
               onOpen: (notes) => unawaited(_openPlayerNoteFlag(notes)),
             ),
           if (showChapters)
             Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: collapsed ? 0 : PlayerTimelineGeometry.trackInset,
-              ),
+              padding: EdgeInsets.symmetric(horizontal: trackInset),
               child: VideoChapterStrip(
                 chapters: _playerEnhancementController.chapters,
                 position: _playbackSnapshot.position,

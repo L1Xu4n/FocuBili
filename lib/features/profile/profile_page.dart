@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../../core/layout/adaptive_layout.dart';
 import '../../core/router/app_router.dart';
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/editable_card_board.dart';
+import '../../core/widgets/settings_icon_slot.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../services/dashboard_layout_service.dart';
 import '../../services/bilibili_auth_service.dart';
 import '../../services/bilibili_image_url_policy.dart';
@@ -313,7 +316,7 @@ class _ProfilePageState extends State<ProfilePage> {
           tooltip: '账号操作',
         );
       case BilibiliSessionStatus.expired:
-        return FilledButton(
+        return V7PrimaryButton(
           // 过期登录按钮函数直接开启官方网页流程，避免 App 接触密码或验证码。
           onPressed: () => _openLogin(openOfficialLoginOnStart: true),
           child: const Text('重新登录'),
@@ -337,7 +340,7 @@ class _ProfilePageState extends State<ProfilePage> {
           ],
         );
       case BilibiliSessionStatus.signedOut:
-        return FilledButton(
+        return V7PrimaryButton(
           // 登录按钮函数打开手机号、密码说明、Cookie 和网页登录入口。
           onPressed: _openLogin,
           child: const Text('登录'),
@@ -349,9 +352,12 @@ class _ProfilePageState extends State<ProfilePage> {
   Widget _buildAvatar({double radius = 30, Key? key}) {
     final String avatarUrl = _session.account?.avatarUrl ?? '';
     if (avatarUrl.isEmpty) {
+      final tokens = V7ThemeTokens.of(context);
       return CircleAvatar(
         key: key,
         radius: radius,
+        backgroundColor: tokens.accentSoft,
+        foregroundColor: tokens.accentText,
         child: Icon(Icons.person_rounded, size: radius * 1.1),
       );
     }
@@ -389,7 +395,8 @@ class _ProfilePageState extends State<ProfilePage> {
 
   /// 根据卡片实际宽度和文字比例排列账号摘要，宽屏把操作并入同一行。
   Widget _buildAccountCard() {
-    return Card(
+    final tokens = V7ThemeTokens.of(context);
+    return V7CeramicCard(
       key: const Key('profile-account-card'),
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -414,13 +421,18 @@ class _ProfilePageState extends State<ProfilePage> {
                         _accountTitle(),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: tokens.text,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Text(_accountDescription()),
+                      Text(
+                        _accountDescription(),
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: tokens.textSecondary,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -578,10 +590,14 @@ class _ProfilePageState extends State<ProfilePage> {
   /// 创建登录状态卡片以及历史、收藏、笔记和设置入口。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
     final bool hasUpdate =
         AppUpdateScope.maybeOf(context)?.showUpdateBadge ?? false;
     return Scaffold(
+      backgroundColor: tokens.bg,
       appBar: AppBar(
+        backgroundColor: tokens.bg,
+        foregroundColor: tokens.text,
         leading: widget.onBackRequested == null
             ? null
             : IconButton(
@@ -653,10 +669,17 @@ class _ProfileTile extends StatelessWidget {
   /// 创建带圆角卡片、图标和箭头的单个入口。
   @override
   Widget build(BuildContext context) {
-    return Card(
+    final tokens = V7ThemeTokens.of(context);
+    return V7CeramicCard(
       child: ListTile(
-        leading: Icon(icon),
-        title: Text(title),
+        leading: SettingsIconSlot(icon: icon),
+        title: Text(
+          title,
+          style: TextStyle(
+            color: id == 'settings' ? tokens.accentText : tokens.text,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -666,13 +689,13 @@ class _ProfileTile extends StatelessWidget {
                 width: 9,
                 height: 9,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.error,
+                  color: tokens.danger,
                   shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 8),
             ],
-            const Icon(Icons.chevron_right_rounded),
+            Icon(Icons.chevron_right_rounded, color: tokens.textMuted),
           ],
         ),
         onTap: onTap,

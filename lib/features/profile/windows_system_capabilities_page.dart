@@ -95,7 +95,7 @@ class _WindowsSystemCapabilitiesPageState
               style: Theme.of(context).textTheme.headlineSmall,
             ),
             const SizedBox(height: 8),
-            const Text('这里显示桌面端实际使用的系统能力，不需要 Android 的闹钟、勿扰或电量权限。'),
+            const Text('展示桌面端使用的系统通知与专注能力。'),
             const SizedBox(height: 16),
             _WindowsCapabilityCard(
               key: const Key('windows-toast-capability'),
@@ -127,7 +127,7 @@ class _WindowsSystemCapabilitiesPageState
               icon: Icons.schedule_rounded,
               title: '未来继续提醒',
               status: _notificationAvailable ? '可用' : '暂不可用',
-              description: '由 Windows 安排一次性 Toast；应用关闭后仍由系统等待触发。',
+              description: '由系统定时发送通知，关闭应用后仍可触发。',
             ),
             _WindowsCapabilityCard(
               key: const Key('windows-package-identity-capability'),
@@ -135,23 +135,22 @@ class _WindowsSystemCapabilitiesPageState
               title: '安装包身份',
               status: hasPackageIdentity ? 'MSIX 已安装' : '当前为普通 exe',
               description: hasPackageIdentity
-                  ? '系统支持查询和取消已经提交的通知。'
-                  : '即时和未来提醒可用；安装正式 MSIX 后才能完整查询、撤回系统通知。',
+                  ? '支持查询和撤回已提交的系统通知。'
+                  : '提醒功能可用；安装正式 MSIX 后支持查询与撤回通知。',
             ),
             const _WindowsCapabilityCard(
               key: Key('windows-focus-assist-boundary'),
               icon: Icons.do_not_disturb_on_outlined,
               title: 'Windows 系统专注',
               status: '需要手动启动',
-              description:
-                  '自动启动需要微软单独批准的受限功能授权。当前版本不会再修改旧通知注册表来模拟成功；请从 Windows“时钟”启动系统专注。',
+              description: '受系统限制无法自动启动，请从 Windows“时钟”手动开启系统专注。',
             ),
             _WindowsCapabilityCard(
               key: const Key('windows-do-not-disturb-settings-entry'),
               icon: Icons.settings_outlined,
               title: 'Windows 勿扰设置',
               status: '可打开',
-              description: '打开微软公开支持的系统设置页，手动调整勿扰和自动规则。',
+              description: '打开系统设置手动调整勿扰规则。',
               actions: <Widget>[
                 OutlinedButton(
                   key: const Key('open-windows-focus-settings'),

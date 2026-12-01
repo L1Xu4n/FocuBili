@@ -1,4 +1,3 @@
-import 'video_tag_setting.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -6,6 +5,9 @@ import 'package:flutter/material.dart';
 import '../../core/layout/adaptive_page_frame.dart';
 import '../../core/router/app_router.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/settings_icon_slot.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/playback_preferences.dart';
 import '../../services/app_behavior_preferences_service.dart';
 import '../../services/playback_preferences_service.dart';
@@ -13,6 +15,7 @@ import '../../services/app_layout_preferences_service.dart';
 import '../../services/app_update_service.dart';
 import '../../services/focus_notification_service.dart';
 import '../../services/focus_preferences_service.dart';
+import '../../services/visual_preferences_service.dart';
 import '../../services/windows_clipboard_link_service.dart';
 import '../../platform/app_platform.dart';
 import '../../platform/platform_capabilities.dart';
@@ -21,10 +24,13 @@ import 'app_text_size_page.dart';
 import 'http_user_agent_settings_page.dart';
 import 'playback_speeds_dialog.dart';
 import 'double_tap_regions_page.dart';
+import 'fullscreen_settings_preview.dart';
+import 'content_blocklist_page.dart';
 import 'player_control_size_page.dart';
 import 'settings_search_section.dart';
 import 'unified_export_page.dart';
 import 'data_transfer_page.dart';
+import 'video_tag_setting.dart';
 
 /// 可选择的主题强调色预设，供设置页以色块形式展示。
 const List<(String, int)> _themeColorOptions = <(String, int)>[
@@ -56,6 +62,7 @@ class PersonalizationSettingsPage extends StatefulWidget {
     this.focusNotificationService = const FocusNotificationService(),
     this.windowsClipboardPreferencesService,
     this.behaviorPreferencesService,
+    this.visualPreferencesService,
     this.appPlatform,
     this.showLayoutSettings = false,
   });
@@ -66,6 +73,7 @@ class PersonalizationSettingsPage extends StatefulWidget {
   final WindowsClipboardLinkPreferencesService?
   windowsClipboardPreferencesService;
   final AppBehaviorPreferencesService? behaviorPreferencesService;
+  final VisualPreferencesService? visualPreferencesService;
   final AppPlatform? appPlatform;
   final bool showLayoutSettings;
 
@@ -86,6 +94,7 @@ class _PersonalizationSettingsPageState
   final _layoutService = const AppLayoutPreferencesService();
   bool _saving = false;
   bool _savingDoNotDisturb = false;
+  bool _savingPauseGrace = false;
   bool _hasDoNotDisturbAccess = false;
   bool _savingUpdatePreference = false;
   bool _windowsClipboardDetectionEnabled = false;
@@ -105,6 +114,8 @@ class _PersonalizationSettingsPageState
   _SettingsLevel _settingsLevel = _SettingsLevel.overview;
   late final AppUpdateController _fallbackUpdateController;
   late final AppThemeModeController _fallbackThemeModeController;
+  VisualPreferencesController? _fallbackVisualController;
+  late VisualPreferencesController _visualController;
   late final FocusPreferencesService _focusPreferencesService;
   late final WindowsClipboardLinkPreferencesService
   _windowsClipboardPreferencesService;
@@ -120,6 +131,23 @@ class _PersonalizationSettingsPageState
     final AppPlatform platform =
         widget.appPlatform ?? AppPlatformDetector.current;
     return platform.isDesktop || platform.isMobile;
+  }
+
+  /// Prefer the live app preferences and create a local controller for standalone settings.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visualController =
+        VisualPreferencesScope.maybeOf(context) ??
+        (_fallbackVisualController ??= VisualPreferencesController(
+          service: widget.visualPreferencesService,
+        )..addListener(_handleFallbackVisualChanged));
+    unawaited(_visualController.initialize());
+  }
+
+  /// Refresh the standalone page after its visual preferences load or save.
+  void _handleFallbackVisualChanged() {
+    if (mounted) setState(() {});
   }
 
   /// 页面创建后读取设备里已经保存的播放器偏好。
@@ -281,6 +309,7 @@ class _PersonalizationSettingsPageState
     failureMessage: 'WBI 签名设置保存失败，请稍后重试。',
   );
 
+  /// 保存笔记 Markdown 开关，继续使用真实的默认纯文本设置。
   Future<void> _setNoteMarkdownEnabled(bool enabled) => _saveBehaviorPreference(
     enabled: enabled,
     previous: _noteMarkdownEnabled,
@@ -345,7 +374,7 @@ class _PersonalizationSettingsPageState
     if (_savingDoNotDisturb) {
       return;
     }
-    final FocusPreferences previous = _focusPreferences;
+    final previous = _focusPreferences.enableDoNotDisturb;
     setState(() {
       _focusPreferences = _focusPreferences.copyWith(
         enableDoNotDisturb: enabled,
@@ -372,7 +401,7 @@ class _PersonalizationSettingsPageState
           builder: (BuildContext dialogContext) => AlertDialog(
             title: const Text('Windows 系统专注需要手动启动'),
             content: const Text(
-              '微软把自动启动系统专注设为受限功能，焦点哔哩当前没有对应授权。开启后，应用会在每次专注开始时提醒你前往 Windows“时钟”手动启动，不会再用注册表模拟开启。',
+              'Windows 限制第三方应用自动开启系统专注。开启后，每次开始专注会提醒你前往 Windows“时钟”手动启动。',
             ),
             actions: <Widget>[
               TextButton(
@@ -406,9 +435,7 @@ class _PersonalizationSettingsPageState
         context: context,
         builder: (BuildContext dialogContext) => AlertDialog(
           title: const Text('允许控制勿扰模式'),
-          content: const Text(
-            '首次使用需要在 Android 的“勿扰模式访问权限”中允许焦点哔哩。专注视频播放时开启勿扰，用户暂停时恢复；快进、快退产生的短暂缓冲不会反复切换。',
-          ),
+          content: const Text('首次使用需授予勿扰模式访问权限。专注播放时自动开启勿扰，暂停或结束时恢复。'),
           actions: <Widget>[
             TextButton(
               // 稍后设置函数保留开关；每次开始专注仍会重新检查并提醒。
@@ -428,7 +455,11 @@ class _PersonalizationSettingsPageState
       }
     } on Object {
       if (mounted) {
-        setState(() => _focusPreferences = previous);
+        setState(() {
+          _focusPreferences = _focusPreferences.copyWith(
+            enableDoNotDisturb: previous,
+          );
+        });
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('勿扰模式设置保存失败，请稍后重试。')));
@@ -437,6 +468,35 @@ class _PersonalizationSettingsPageState
       if (mounted) {
         setState(() => _savingDoNotDisturb = false);
       }
+    }
+  }
+
+  /// Saves only the pause buffer, so a parallel do-not-disturb change stays intact.
+  Future<void> _setPauseGraceMinutes(int minutes) async {
+    final previous = _focusPreferences.pauseGraceMinutes;
+    if (_savingPauseGrace || minutes == previous) return;
+    setState(() {
+      _savingPauseGrace = true;
+      _focusPreferences = _focusPreferences.copyWith(
+        pauseGraceMinutes: minutes,
+      );
+    });
+    try {
+      if (!await _focusPreferencesService.savePauseGraceMinutes(minutes)) {
+        throw StateError('无法保存暂停思考缓冲');
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _focusPreferences = _focusPreferences.copyWith(
+          pauseGraceMinutes: previous,
+        );
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('暂停思考缓冲保存失败，请重试。')));
+    } finally {
+      if (mounted) setState(() => _savingPauseGrace = false);
     }
   }
 
@@ -481,11 +541,18 @@ class _PersonalizationSettingsPageState
 
   /// 全屏编辑双击区域，保存成功后更新设置摘要。
   Future<void> _editDoubleTapRegions() async {
-    final regions = await showDoubleTapRegionsEditor(
+    final regions = await showFullscreenSettingsPreview<DoubleTapRegions>(
       context: context,
-      regions: _preferences.doubleTapRegions,
-      service: widget.preferencesService,
       platform: widget.appPlatform ?? AppPlatformDetector.current,
+      theme: AppTheme.dark(
+        seedColor:
+            (AppThemeModeScope.maybeOf(context) ?? _fallbackThemeModeController)
+                .seedColor,
+      ),
+      builder: (_) => DoubleTapRegionsPage(
+        regions: _preferences.doubleTapRegions,
+        service: widget.preferencesService,
+      ),
     );
     if (mounted && regions != null) {
       setState(
@@ -540,28 +607,19 @@ class _PersonalizationSettingsPageState
     }
   }
 
+  /// Lets the user choose a subtitle priority and saves the selected strategy.
   Future<void> _editSubtitlePriority() async {
-    final priority = await showDialog<SubtitlePriority>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('字幕优先级'),
-        children: [
-          for (final choice in SubtitlePriority.values)
-            ListTile(
-              title: Text(choice.label),
-              selected: choice == _preferences.subtitlePriority,
-              trailing: choice == _preferences.subtitlePriority
-                  ? const Icon(Icons.check_rounded)
-                  : null,
-              onTap: () => Navigator.of(context).pop(choice),
-            ),
-        ],
-      ),
+    final priority = await _chooseSetting(
+      title: '字幕优先级',
+      choices: SubtitlePriority.values,
+      selected: _preferences.subtitlePriority,
+      labelFor: (choice) => choice.label,
     );
     if (priority == null || priority == _preferences.subtitlePriority) return;
     await _saveSubtitlePlaybackPreference(subtitlePriority: priority);
   }
 
+  /// Persists a subtitle setting and publishes the confirmed state to the page.
   Future<void> _saveSubtitlePlaybackPreference({
     bool? autoEnableSubtitles,
     SubtitlePriority? subtitlePriority,
@@ -616,18 +674,11 @@ class _PersonalizationSettingsPageState
 
   /// 选择长按倍速，保存失败保留旧配置并提示，松手后的播放速度不受影响。
   Future<void> _editLongPressPlaybackSpeed() async {
-    final speed = await showDialog<double>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('自定义长按倍速'),
-        children: [
-          for (var quarter = 4; quarter <= 20; quarter++)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(quarter / 4),
-              child: Text(PlaybackPreferences.speedLabel(quarter / 4)),
-            ),
-        ],
-      ),
+    final speed = await _chooseSetting(
+      title: '自定义长按倍速',
+      choices: [for (var quarter = 4; quarter <= 20; quarter++) quarter / 4],
+      selected: _preferences.longPressPlaybackSpeed,
+      labelFor: PlaybackPreferences.speedLabel,
     );
     if (speed == null || !mounted) return;
     setState(() => _saving = true);
@@ -686,21 +737,28 @@ class _PersonalizationSettingsPageState
   /// 显示横竖屏布局选择；自动布局继续遵循设备尺寸，不强制桌面窗口旋转。
   Widget _buildLayoutModeTile() => ListTile(
     key: const Key('app-layout-preference'),
-    leading: const Icon(Icons.screen_rotation_rounded),
+    leading: const SettingsIconSlot(icon: Icons.screen_rotation_rounded),
     title: const Text('横屏 / 竖屏布局'),
-    subtitle: const Text('更改后重启 APP 生效'),
-    trailing: DropdownButton<AppLayoutMode>(
-      value: _layoutMode,
-      items: const [
-        DropdownMenuItem(value: AppLayoutMode.adaptive, child: Text('自动')),
-        DropdownMenuItem(value: AppLayoutMode.landscape, child: Text('横屏')),
-        DropdownMenuItem(value: AppLayoutMode.portrait, child: Text('竖屏')),
+    subtitle: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('更改后重启 APP 生效'),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final (mode, label) in const [
+              (AppLayoutMode.adaptive, '自动'),
+              (AppLayoutMode.landscape, '横屏'),
+              (AppLayoutMode.portrait, '竖屏'),
+            ])
+              V7PillChip(
+                label: label,
+                selected: _layoutMode == mode,
+                onTap: _saving ? null : () => unawaited(_setLayoutMode(mode)),
+              ),
+          ],
+        ),
       ],
-      onChanged: _saving
-          ? null
-          : (mode) {
-              if (mode != null) unawaited(_setLayoutMode(mode));
-            },
     ),
   );
 
@@ -796,46 +854,93 @@ class _PersonalizationSettingsPageState
     }
   }
 
-  /// 创建一项网络清晰度下拉选择器，说明不可用时只会向更低档回退。
+  /// Creates a quality picker and explains the fallback to a lower quality.
   Widget _buildDefaultQualityTile({required bool forWifi}) {
     final PreferredPlaybackQuality selected = forWifi
         ? _preferences.wifiDefaultQuality
         : _preferences.mobileDefaultQuality;
+    final title = forWifi ? 'Wi-Fi 默认清晰度' : '移动网络默认清晰度';
+    final openChoices = _saving
+        ? null
+        : () => unawaited(_chooseDefaultQuality(forWifi, title, selected));
     return ListTile(
       key: Key(
         forWifi ? 'wifi-default-quality-tile' : 'mobile-default-quality-tile',
       ),
-      leading: Icon(forWifi ? Icons.wifi_rounded : Icons.signal_cellular_alt),
-      title: Text(forWifi ? 'Wi-Fi 默认清晰度' : '移动网络默认清晰度'),
-      subtitle: const Text('当前视频没有该档位时，自动选择下一档更低清晰度'),
-      trailing: DropdownButtonHideUnderline(
-        child: DropdownButton<PreferredPlaybackQuality>(
-          key: Key(
-            forWifi
-                ? 'wifi-default-quality-dropdown'
-                : 'mobile-default-quality-dropdown',
+      leading: SettingsIconSlot(
+        icon: forWifi ? Icons.wifi_rounded : Icons.signal_cellular_alt,
+      ),
+      title: Text(title),
+      onTap: openChoices,
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('当前视频没有该档位时，自动选择下一档更低清晰度'),
+          V7PillChip(
+            key: Key(
+              forWifi
+                  ? 'wifi-default-quality-dropdown'
+                  : 'mobile-default-quality-dropdown',
+            ),
+            label: selected.label,
+            selected: true,
+            icon: Icons.expand_more_rounded,
+            onTap: openChoices,
           ),
-          value: selected,
-          isDense: true,
-          // 清晰度选择函数立即更新界面并保存到对应网络配置。
-          onChanged: _saving
-              ? null
-              : (PreferredPlaybackQuality? value) {
-                  if (value != null) {
-                    unawaited(
-                      _setDefaultQuality(forWifi: forWifi, quality: value),
-                    );
-                  }
-                },
-          items: PreferredPlaybackQuality.values
-              .map(
-                (PreferredPlaybackQuality quality) =>
-                    DropdownMenuItem<PreferredPlaybackQuality>(
-                      value: quality,
-                      child: Text(quality.label),
-                    ),
-              )
-              .toList(growable: false),
+        ],
+      ),
+    );
+  }
+
+  /// Writes the chosen quality for the network whose row opened the sheet.
+  Future<void> _chooseDefaultQuality(
+    bool forWifi,
+    String title,
+    PreferredPlaybackQuality selected,
+  ) async {
+    final choice = await _chooseSetting(
+      title: title,
+      choices: PreferredPlaybackQuality.values,
+      selected: selected,
+      labelFor: (quality) => quality.label,
+    );
+    if (mounted && choice != null && choice != selected) {
+      await _setDefaultQuality(forWifi: forWifi, quality: choice);
+    }
+  }
+
+  /// Opens a scrollable bottom selector with the current choice marked.
+  Future<T?> _chooseSetting<T>({
+    required String title,
+    required List<T> choices,
+    required T selected,
+    required String Function(T) labelFor,
+  }) {
+    return showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: V7ThemeTokens.of(context).surface,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: V7SectionHeader(title: title),
+            ),
+            for (final choice in choices)
+              ListTile(
+                title: Text(labelFor(choice)),
+                selected: choice == selected,
+                trailing: choice == selected
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.of(context).pop(choice),
+              ),
+          ],
         ),
       ),
     );
@@ -922,14 +1027,14 @@ class _PersonalizationSettingsPageState
   Widget _buildCodecPreferenceTile(AppPlatform platform) {
     const dataSaver = PlaybackCodecPreference.dataSaver;
     final isAndroid = platform == AppPlatform.android;
-    final dataSaverLabel = isAndroid ? dataSaver.label : '优先省流（HEVC / AV1）';
+    final dataSaverLabel = isAndroid ? dataSaver.label : '优先省流';
     final dataSaverDescription = isAndroid
-        ? '在目标画质内，仅在设备确认支持硬解时优先选用低码率 HEVC / AV1 轨道（保留兼容回退）'
-        : '在目标画质内优先选择低码率 HEVC / AV1 轨道，解码失败时自动回退 AVC。部分设备可能使用软解，增加功耗。';
+        ? '设备支持硬解时优先选用低码率 HEVC / AV1 轨道'
+        : '优先选用低码率 HEVC / AV1 轨道，解码失败自动回退 AVC，部分设备可能增加功耗';
 
     return ListTile(
       key: const Key('playback-codec-preference'),
-      leading: const Icon(Icons.memory_rounded),
+      leading: const SettingsIconSlot(icon: Icons.memory_rounded),
       title: const Text('视频编码策略'),
       enabled: !_saving,
       onTap: _saving
@@ -938,10 +1043,11 @@ class _PersonalizationSettingsPageState
       subtitle: Text(
         _preferences.codecPreference == dataSaver
             ? '$dataSaverLabel：$dataSaverDescription'
-            : '兼容优先：优先选择通用兼容性更高的 AVC 轨道，下次加载生效',
+            : '兼容优先：优先选用兼容性更好的 AVC 轨道',
       ),
       trailing: PopupMenuButton<PlaybackCodecPreference>(
         key: _codecMenuKey,
+        style: _choiceMenuStyle(),
         enabled: !_saving,
         tooltip: '选择视频编码策略',
         icon: const Icon(Icons.arrow_drop_down),
@@ -958,8 +1064,9 @@ class _PersonalizationSettingsPageState
     );
   }
 
+  /// Shows the saved online or offline preference and opens its choices.
   Widget _buildPlaybackSourceTile() => ListTile(
-    leading: const Icon(Icons.play_circle_outline_rounded),
+    leading: const SettingsIconSlot(icon: Icons.play_circle_outline_rounded),
     title: const Text('优先播放来源'),
     enabled: !_saving,
     onTap: _saving
@@ -967,11 +1074,12 @@ class _PersonalizationSettingsPageState
         : () => _playbackSourceMenuKey.currentState?.showButtonMenu(),
     subtitle: Text(
       _preferences.preferOfflineCache
-          ? '离线优先：仅用当前分 P 已下载的缓存，不可用时尝试在线播放'
-          : '在线优先：在线播放不可用时，尝试当前分 P 已下载的缓存',
+          ? '离线优先：优先播放已下载缓存，无缓存时在线播放'
+          : '在线优先：优先在线播放，离线时尝试本地缓存',
     ),
     trailing: PopupMenuButton<bool>(
       key: _playbackSourceMenuKey,
+      style: _choiceMenuStyle(),
       enabled: !_saving,
       tooltip: '选择优先播放来源',
       icon: const Icon(Icons.arrow_drop_down),
@@ -983,6 +1091,16 @@ class _PersonalizationSettingsPageState
       ],
     ),
   );
+
+  /// Styles short choice menus as pill-shaped accessory buttons.
+  ButtonStyle _choiceMenuStyle() {
+    final tokens = V7ThemeTokens.of(context);
+    return IconButton.styleFrom(
+      backgroundColor: tokens.accentSoft,
+      foregroundColor: tokens.accentText,
+      shape: const StadiumBorder(),
+    );
+  }
 
   /// 保存启动检查开关；重新开启时控制器会立即执行一次 GitHub Release 检查。
   Future<void> _setUpdateCheckEnabled(
@@ -1023,30 +1141,18 @@ class _PersonalizationSettingsPageState
 
   /// 创建浅色、深色和跟随系统三段式选择器，切换后整套应用立即生效。
   Widget _buildThemeModeTile(AppThemeModeController controller) {
+    final tokens = V7ThemeTokens.of(context);
     return Padding(
       key: const Key('theme-mode-setting'),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Row(
-            children: <Widget>[
-              Icon(Icons.brightness_6_outlined),
-              SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text('深色模式'),
-                    SizedBox(height: 2),
-                    Text(
-                      '默认跟随系统，切换后立即应用并在重启后保留',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          const ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: SettingsIconSlot(icon: Icons.brightness_6_outlined),
+            title: Text('深色模式'),
+            subtitle: Text('默认跟随系统'),
           ),
           const SizedBox(height: 12),
           SizedBox(
@@ -1054,22 +1160,30 @@ class _PersonalizationSettingsPageState
             child: SegmentedButton<ThemeMode>(
               key: const Key('theme-mode-segmented-button'),
               showSelectedIcon: false,
-              segments: const <ButtonSegment<ThemeMode>>[
-                ButtonSegment<ThemeMode>(
-                  value: ThemeMode.light,
-                  icon: Icon(Icons.light_mode_outlined),
-                  label: Text('浅色', key: Key('theme-mode-light-option')),
+              direction: MediaQuery.textScalerOf(context).scale(14) > 22
+                  ? Axis.vertical
+                  : Axis.horizontal,
+              style: SegmentedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                backgroundColor: tokens.surfaceSubtle,
+                foregroundColor: tokens.textSecondary,
+                selectedBackgroundColor: tokens.accentSoft,
+                selectedForegroundColor: tokens.accentText,
+                side: BorderSide(color: tokens.borderStrong),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                ButtonSegment<ThemeMode>(
-                  value: ThemeMode.dark,
-                  icon: Icon(Icons.dark_mode_outlined),
-                  label: Text('深色', key: Key('theme-mode-dark-option')),
-                ),
-                ButtonSegment<ThemeMode>(
-                  value: ThemeMode.system,
-                  icon: Icon(Icons.brightness_auto_outlined),
-                  label: Text('跟随系统', key: Key('theme-mode-system-option')),
-                ),
+              ),
+              segments: [
+                for (final (mode, label) in const [
+                  (ThemeMode.light, '浅色'),
+                  (ThemeMode.dark, '深色'),
+                  (ThemeMode.system, '跟随系统'),
+                ])
+                  ButtonSegment(
+                    value: mode,
+                    label: _buildThemeModeSample(mode, label),
+                  ),
               ],
               selected: <ThemeMode>{controller.mode},
               // 模式选择函数只接受一个值，并交给全应用控制器立即应用和保存。
@@ -1085,74 +1199,81 @@ class _PersonalizationSettingsPageState
     );
   }
 
+  /// Draws a miniature surface for each mode inside its native segment.
+  Widget _buildThemeModeSample(ThemeMode mode, String label) {
+    const light = Color(0xFFE7EDF5);
+    const dark = Color(0xFF11151D);
+    final darkMode = mode == ThemeMode.dark;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ExcludeSemantics(
+          child: Container(
+            width: 44,
+            height: 24,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: darkMode ? dark : light,
+              gradient: mode == ThemeMode.system
+                  ? const LinearGradient(
+                      colors: [light, dark],
+                      stops: [0.48, 0.52],
+                    )
+                  : null,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: Container(
+                width: 24,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: darkMode ? const Color(0xFF344159) : Colors.white,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(label, key: Key('theme-mode-${mode.name}-option')),
+      ],
+    );
+  }
+
   /// 创建主题强调色选择区，点按色块后整套应用立即换色并持久化。
   Widget _buildThemeColorTile(AppThemeModeController controller) {
+    final brightness = switch (controller.mode) {
+      ThemeMode.light => Brightness.light,
+      ThemeMode.dark => Brightness.dark,
+      ThemeMode.system => MediaQuery.platformBrightnessOf(context),
+    };
+    final tokens = V7ThemeTokens.resolve(
+      brightness: brightness,
+      seedColor: controller.seedColor,
+    );
     return Padding(
       key: const Key('theme-color-setting'),
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Row(
-            children: <Widget>[
-              Icon(Icons.palette_outlined),
-              SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text('主题颜色'),
-                    SizedBox(height: 2),
-                    Text(
-                      '选择整套界面的强调色，切换后立即应用并在重启后保留',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          const ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: SettingsIconSlot(icon: Icons.palette_outlined),
+            title: Text('主题颜色'),
+            subtitle: Text('选择界面强调色'),
           ),
           const SizedBox(height: 12),
           Wrap(
-            spacing: 12,
-            runSpacing: 10,
+            spacing: 4,
+            runSpacing: 4,
             children: <Widget>[
               for (final (String label, int value) in _themeColorOptions)
-                Tooltip(
-                  message: label,
-                  child: InkWell(
-                    key: Key('theme-color-option-${value.toRadixString(16)}'),
-                    customBorder: const CircleBorder(),
-                    onTap: controller.saving
-                        ? null
-                        : () => unawaited(
-                            _setThemeColor(controller, Color(value)),
-                          ),
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: Color(value),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: controller.seedColor.toARGB32() == value
-                              ? Theme.of(context).colorScheme.onSurface
-                              : Colors.transparent,
-                          width: 2,
-                        ),
-                      ),
-                      child: controller.seedColor.toARGB32() == value
-                          ? const Icon(
-                              Icons.check_rounded,
-                              color: Colors.white,
-                              size: 20,
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
+                _buildThemeSwatch(controller, brightness, label, value),
             ],
           ),
+          _buildVisualPreview(tokens),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
@@ -1166,6 +1287,182 @@ class _PersonalizationSettingsPageState
         ],
       ),
     );
+  }
+
+  /// Keeps the old seed identity while showing the corresponding V7 color.
+  Widget _buildThemeSwatch(
+    AppThemeModeController controller,
+    Brightness brightness,
+    String label,
+    int value,
+  ) {
+    final selected = controller.seedColor.toARGB32() == value;
+    final palette = V7ThemeTokens.resolve(
+      brightness: brightness,
+      seedColor: Color(value),
+    );
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Tooltip(
+        message: label,
+        child: InkWell(
+          key: Key('theme-color-option-${value.toRadixString(16)}'),
+          customBorder: const CircleBorder(),
+          onTap: controller.saving
+              ? null
+              : () => unawaited(_setThemeColor(controller, Color(value))),
+          child: SizedBox.square(
+            dimension: 48,
+            child: Center(
+              child: Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: palette.accentFill,
+                  shape: BoxShape.circle,
+                  border: selected
+                      ? Border.all(
+                          color: Theme.of(context).colorScheme.onSurface,
+                          width: 2,
+                        )
+                      : null,
+                ),
+                child: selected
+                    ? const Icon(
+                        Icons.check_rounded,
+                        color: Colors.white,
+                        size: 18,
+                      )
+                    : null,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Shows the chosen theme and the three visual preferences on a sample cover.
+  Widget _buildVisualPreview(V7ThemeTokens tokens) {
+    final prefs = _visualController.preferences;
+    return DecoratedBox(
+      key: const Key('settings-visual-preview'),
+      decoration: BoxDecoration(
+        color: tokens.surface,
+        border: Border.all(color: tokens.borderStrong),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: SizedBox(
+                width: 64,
+                height: 40,
+                child: ColoredBox(
+                  color: tokens.buttonFill,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Icon(Icons.play_arrow_rounded, color: tokens.onAccent),
+                      if (prefs.showCoverProgress)
+                        const Align(
+                          alignment: Alignment.bottomLeft,
+                          child: SizedBox(
+                            width: 25,
+                            height: 3,
+                            child: ColoredBox(color: Colors.white),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('外观预览', style: TextStyle(color: tokens.text)),
+                  Text(
+                    '08:24 / 24:10',
+                    style: v7TabularFiguresStyle(
+                      Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: tokens.textSecondary,
+                      ),
+                      enabled: prefs.tabularTime,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (prefs.showUnreadBadge)
+              Badge(
+                backgroundColor: tokens.buttonFill,
+                textColor: tokens.onAccent,
+                label: const Text('2'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Shows the controller's latest state and reports a failed appearance write.
+  Future<void> _saveVisualPreference(
+    Future<bool> Function(bool) save,
+    bool enabled,
+  ) async {
+    if (!await save(enabled) && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('外观偏好保存失败，请重试。')));
+    }
+  }
+
+  /// Creates native toggles from the same controller used by the live preview.
+  List<Widget> _buildVisualPreferenceTiles() {
+    final controller = _visualController;
+    final prefs = controller.preferences;
+    final enabled = controller.loaded && !controller.saving;
+    return [
+      for (final (key, title, icon, value, save) in [
+        (
+          'show-unread-badge',
+          '侧栏显示未读角标',
+          Icons.notifications_outlined,
+          prefs.showUnreadBadge,
+          controller.setShowUnreadBadge,
+        ),
+        (
+          'show-cover-progress',
+          '封面底边显示进度轨',
+          Icons.video_library_outlined,
+          prefs.showCoverProgress,
+          controller.setShowCoverProgress,
+        ),
+        (
+          'tabular-time',
+          '时间码使用等宽数字',
+          Icons.timer_outlined,
+          prefs.tabularTime,
+          controller.setTabularTime,
+        ),
+      ])
+        SwitchListTile.adaptive(
+          key: Key(key),
+          secondary: SettingsIconSlot(icon: icon),
+          title: Text(title),
+          value: value,
+          onChanged: enabled
+              ? (value) => unawaited(_saveVisualPreference(save, value))
+              : null,
+        ),
+    ];
   }
 
   /// 保存新的主题强调色；失败时控制器会恢复旧值并向用户说明。
@@ -1198,22 +1495,12 @@ class _PersonalizationSettingsPageState
       icon: Icons.admin_panel_settings_outlined,
       title: '账号与隐私',
       children: <Widget>[
-        ListTile(
-          key: const Key('open-unified-export'),
-          leading: const Icon(Icons.inventory_2_outlined),
-          title: const Text('统一导出'),
-          subtitle: const Text('笔记、清单、专注、收藏、历史、订阅和已载入字幕'),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(builder: (_) => const UnifiedExportPage()),
-          ),
-        ),
         SwitchListTile.adaptive(
           key: const Key('enable-account-read-only'),
           value: _accountReadOnly,
           // 账号只读开关函数保存后会被所有 B站写请求统一检查。
           onChanged: _savingBehaviorPreference ? null : _setAccountReadOnly,
-          secondary: const Icon(Icons.lock_outline_rounded),
+          secondary: const SettingsIconSlot(icon: Icons.lock_outline_rounded),
           title: const Text('账号只读'),
           subtitle: const Text('开启后将无法进行点赞、投币、收藏等对账号写入的操作。'),
         ),
@@ -1224,7 +1511,7 @@ class _PersonalizationSettingsPageState
           onChanged: _savingBehaviorPreference
               ? null
               : _setSearchHistoryEnabled,
-          secondary: const Icon(Icons.manage_search_rounded),
+          secondary: const SettingsIconSlot(icon: Icons.manage_search_rounded),
           title: const Text('启用搜索记录'),
           subtitle: const Text('关闭后不再新增搜索记录，已有记录会继续保留。'),
         ),
@@ -1233,7 +1520,7 @@ class _PersonalizationSettingsPageState
           value: _watchHistoryEnabled,
           // 观看记录开关函数只控制播放器后续写入，不阻止用户删除旧记录。
           onChanged: _savingBehaviorPreference ? null : _setWatchHistoryEnabled,
-          secondary: const Icon(Icons.history_rounded),
+          secondary: const SettingsIconSlot(icon: Icons.history_rounded),
           title: const Text('启用观看记录'),
           subtitle: const Text('关闭后不再新增或更新观看进度，已有记录会继续保留。'),
         ),
@@ -1245,11 +1532,81 @@ class _PersonalizationSettingsPageState
             onChanged: _savingWindowsClipboardPreference
                 ? null
                 : _setWindowsClipboardDetectionEnabled,
-            secondary: const Icon(Icons.content_paste_search_rounded),
+            secondary: const SettingsIconSlot(
+              icon: Icons.content_paste_search_rounded,
+            ),
             title: const Text('检测剪贴板中的 B站链接'),
-            subtitle: const Text('仅在焦点哔哩位于前台时检查；发现可播放视频后先询问，不会自动打开。'),
+            subtitle: const Text('前台检测到 B 站视频链接时询问是否打开。'),
           ),
+        ListTile(
+          key: const Key('open-content-blocklist-settings'),
+          leading: const SettingsIconSlot(icon: Icons.block_outlined),
+          title: const Text('黑名单'),
+          subtitle: const Text('管理已屏蔽的视频、UP 主和关键词'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => const ContentBlocklistPage()),
+          ),
+        ),
       ],
+      secondaryTitle: '本机数据迁移',
+      secondaryChildren: [
+        ListTile(
+          key: const Key('open-unified-export'),
+          leading: const SettingsIconSlot(icon: Icons.inventory_2_outlined),
+          title: const Text('统一导出'),
+          subtitle: const Text('笔记、清单、专注、收藏、历史、订阅和已载入字幕'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => const UnifiedExportPage()),
+          ),
+        ),
+        if (_settingsLevel == _SettingsLevel.accountAndPrivacy)
+          _buildDataTransferTile(),
+      ],
+    );
+  }
+
+  /// Reuses the existing data migration page in privacy and application settings.
+  Widget _buildDataTransferTile() {
+    return ListTile(
+      key: const Key('open-data-transfer'),
+      leading: const SettingsIconSlot(icon: Icons.import_export_rounded),
+      title: const Text('数据导入与导出'),
+      subtitle: const Text('统一数据包、登录信息、设置迁移与恢复默认设置'),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: () => Navigator.of(
+        context,
+      ).push<void>(MaterialPageRoute(builder: (_) => const DataTransferPage())),
+    );
+  }
+
+  /// Puts the three shipped pause durations on one searchable settings row.
+  Widget _buildPauseGraceTile() {
+    return ListTile(
+      key: const Key('pause-grace-minutes'),
+      leading: const SettingsIconSlot(icon: Icons.coffee_outlined),
+      title: const Text('视频暂停思考缓冲'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('专注视频暂停后，超过缓冲时间会挂起专注计时'),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final minutes in FocusPreferencesService.pauseGraceOptions)
+                V7PillChip(
+                  key: Key('pause-grace-option-$minutes'),
+                  label: '$minutes 分',
+                  selected: _focusPreferences.pauseGraceMinutes == minutes,
+                  onTap: _savingPauseGrace
+                      ? null
+                      : () => unawaited(_setPauseGraceMinutes(minutes)),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1276,19 +1633,19 @@ class _PersonalizationSettingsPageState
               _saving || (!supportsMeteredDetection && !wifiOnlyDownloads)
               ? null
               : _setWifiOnlyOfflineDownloads,
-          secondary: const Icon(Icons.wifi_lock_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.wifi_lock_outlined),
           title: const Text('仅在未计量网络下载离线缓存'),
           subtitle: Text(
             supportsMeteredDetection
-                ? '开启后，非未计量网络或无法确认网络计费状态时自动暂停离线缓存任务'
+                ? '在计费网络下自动暂停离线缓存任务'
                 : wifiOnlyDownloads
-                ? '当前平台暂不支持检测网络计费状态，开启此项会导致即使连接普通 Wi-Fi 也会暂停下载。请关闭此开关后继续下载。'
-                : '当前平台暂不支持检测网络计费状态，此功能暂不可用。',
+                ? '当前平台不支持检测计费网络，请关闭此开关后继续下载。'
+                : '当前平台不支持检测计费网络，此功能暂不可用。',
           ),
         ),
         ListTile(
           key: const Key('playback-line-preference'),
-          leading: const Icon(Icons.alt_route_rounded),
+          leading: const SettingsIconSlot(icon: Icons.alt_route_rounded),
           title: const Text('默认播放线路'),
           enabled: !_saving,
           onTap: _saving
@@ -1300,13 +1657,20 @@ class _PersonalizationSettingsPageState
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(_preferences.linePreference.label),
-                const Text('下次加载生效 · 不可用时自动尝试其他线路'),
+                V7PillChip(
+                  label: _preferences.linePreference.label,
+                  selected: true,
+                  onTap: _saving
+                      ? null
+                      : () => _lineMenuKey.currentState?.showButtonMenu(),
+                ),
+                const Text('不可用时自动尝试其他线路'),
               ],
             ),
           ),
           trailing: PopupMenuButton<PlaybackLinePreference>(
             key: _lineMenuKey,
+            style: _choiceMenuStyle(),
             enabled: !_saving,
             tooltip: '选择默认播放线路',
             icon: const Icon(Icons.arrow_drop_down),
@@ -1342,28 +1706,26 @@ class _PersonalizationSettingsPageState
           onChanged: _saving
               ? null
               : (value) => _setPlaybackRoute(preferNonPcdn: value),
-          secondary: const Icon(Icons.route_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.route_outlined),
           title: const Text('优先避开 PCDN'),
-          subtitle: const Text('同一编码优先尝试其他线路，仍保留 PCDN 回退'),
+          subtitle: const Text('优先使用非 PCDN 线路'),
         ),
         SwitchListTile.adaptive(
           key: const Key('enable-wbi-signing'),
           value: _wbiSigningEnabled,
           onChanged: _savingBehaviorPreference ? null : _setWbiSigningEnabled,
-          secondary: const Icon(Icons.verified_user_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.verified_user_outlined),
           title: const Text('启用 WBI 签名'),
-          subtitle: const Text(
-            '默认关闭。在线播放遇到 -351 时可尝试开启；下次加载生效。'
-            '首次需额外获取签名材料，可能稍慢；不增加账号权限，也不保证解决风控。',
-          ),
+          subtitle: const Text('在线播放遇到 -351 风控时可尝试开启，下次加载生效。'),
         ),
+      ],
+      secondaryTitle: '播放器与专注',
+      secondaryChildren: [
         ListTile(
           key: const Key('player-control-size-preference'),
-          leading: const Icon(Icons.format_size_rounded),
+          leading: const SettingsIconSlot(icon: Icons.format_size_rounded),
           title: const Text('播放栏大小'),
-          subtitle: Text(
-            '${(_preferences.controlScale * 100).round()}% · 调整按钮、文字和点击区域，实时预览',
-          ),
+          subtitle: Text('当前 ${(_preferences.controlScale * 100).round()}%'),
           trailing: const Icon(Icons.chevron_right),
           onTap: _saving ? null : _editPlayerControlSize,
         ),
@@ -1372,17 +1734,17 @@ class _PersonalizationSettingsPageState
           value: _preferences.showNoteTimeMarkers,
           // 开关回调立即持久化，失败时恢复原值。
           onChanged: _saving ? null : _setShowNoteTimeMarkers,
-          secondary: const Icon(Icons.flag_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.flag_outlined),
           title: const Text('显示笔记时间标记'),
-          subtitle: const Text('在进度条上方显示当前分 P 的笔记，点击可打开。'),
+          subtitle: const Text('在进度条上方标记笔记位置'),
         ),
         SwitchListTile.adaptive(
           key: const Key('enable-note-markdown'),
           value: _noteMarkdownEnabled,
           onChanged: _savingBehaviorPreference ? null : _setNoteMarkdownEnabled,
-          secondary: const Icon(Icons.text_snippet_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.text_snippet_outlined),
           title: const Text('启用笔记 Markdown'),
-          subtitle: const Text('关闭后仅显示纯文本，不提供格式预览。'),
+          subtitle: const Text('关闭后仅显示纯文本'),
         ),
         SwitchListTile.adaptive(
           key: const Key('auto-enable-subtitles-preference'),
@@ -1391,13 +1753,13 @@ class _PersonalizationSettingsPageState
               ? null
               : (value) =>
                     _saveSubtitlePlaybackPreference(autoEnableSubtitles: value),
-          secondary: const Icon(Icons.subtitles_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.subtitles_outlined),
           title: const Text('默认开启字幕'),
           subtitle: const Text('播放在线 B 站视频时自动选择可用字幕'),
         ),
         ListTile(
           key: const Key('subtitle-priority-preference'),
-          leading: const Icon(Icons.low_priority_rounded),
+          leading: const SettingsIconSlot(icon: Icons.low_priority_rounded),
           title: const Text('字幕优先级'),
           subtitle: Text(_preferences.subtitlePriority.label),
           trailing: const Icon(Icons.chevron_right),
@@ -1405,7 +1767,7 @@ class _PersonalizationSettingsPageState
         ),
         ListTile(
           key: const Key('playback-speeds-preference'),
-          leading: const Icon(Icons.speed),
+          leading: const SettingsIconSlot(icon: Icons.speed),
           title: const Text('自定义播放倍速'),
           subtitle: Text(
             _preferences.playbackSpeeds
@@ -1417,7 +1779,7 @@ class _PersonalizationSettingsPageState
         ),
         ListTile(
           key: const Key('long-press-speed-preference'),
-          leading: const Icon(Icons.fast_forward_rounded),
+          leading: const SettingsIconSlot(icon: Icons.fast_forward_rounded),
           title: const Text('自定义长按倍速'),
           subtitle: Text(
             '${PlaybackPreferences.speedLabel(_preferences.longPressPlaybackSpeed)} · 松手恢复原倍速',
@@ -1430,16 +1792,25 @@ class _PersonalizationSettingsPageState
           value: _preferences.enableDoubleTapSeek,
           // 双击开关函数立即更新界面并把选择保存到当前设备。
           onChanged: _saving ? null : _setDoubleTapSeekEnabled,
-          secondary: const Icon(Icons.touch_app_outlined),
+          secondary: const SettingsIconSlot(icon: Icons.touch_app_outlined),
           title: const Text('启用触摸双击快进快退'),
-          subtitle: const Text('关闭后，触摸双击视频画面只切换播放或暂停。'),
+          subtitle: const Text('关闭后双击画面仅切换播放或暂停'),
         ),
         ListTile(
           key: const Key('double-tap-regions-preference'),
-          leading: const Icon(Icons.crop_free_rounded),
+          leading: const SettingsIconSlot(icon: Icons.crop_free_rounded),
           title: const Text('自定义双击触发区'),
-          subtitle: Text(
-            '全屏预览 · 左 ${(100 * _preferences.doubleTapRegions.leftWidth).round()}% / 右 ${(100 * _preferences.doubleTapRegions.rightWidth).round()}% / 高 ${(100 * _preferences.doubleTapRegions.height).round()}%',
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '全屏预览 · 触发高度 ${(100 * _preferences.doubleTapRegions.height).round()}%',
+              ),
+              DoubleTapZonesPreview(
+                regions: _preferences.doubleTapRegions,
+                seekEnabled: _preferences.enableDoubleTapSeek,
+              ),
+            ],
           ),
           trailing: const Icon(Icons.chevron_right),
           onTap: _saving ? null : _editDoubleTapRegions,
@@ -1448,39 +1819,42 @@ class _PersonalizationSettingsPageState
           key: const Key('show-playback-action-animation'),
           value: _preferences.showPlaybackActionAnimation,
           onChanged: _saving ? null : _setPlaybackActionAnimation,
-          secondary: const Icon(Icons.animation_rounded),
+          secondary: const SettingsIconSlot(icon: Icons.animation_rounded),
           title: const Text('播放 / 暂停动画'),
-          subtitle: const Text('在画面中央短暂显示缩小淡出的播放或暂停标志。'),
+          subtitle: const Text('在画面中央短暂显示播放或暂停标志。'),
         ),
         if (platform == AppPlatform.android || platform == AppPlatform.ios)
           SwitchListTile.adaptive(
             key: const Key('enable-two-finger-video-transform'),
             value: _preferences.enableTwoFingerVideoTransform,
             onChanged: _saving ? null : _setTwoFingerVideoTransformEnabled,
-            secondary: const Icon(Icons.pinch_outlined),
+            secondary: const SettingsIconSlot(icon: Icons.pinch_outlined),
             title: const Text('启用双指缩放画面'),
             subtitle: const Text('全屏时双指拖动、缩放画面；双指双击恢复画面。'),
           ),
+        _buildPauseGraceTile(),
         if (supportsDoNotDisturb || _isWindows)
           SwitchListTile.adaptive(
             key: const Key('enable-focus-do-not-disturb'),
             value: _focusPreferences.enableDoNotDisturb,
             // 开关函数在 Android 保存自动勿扰选择，在 Windows 保存手动启动提醒选择。
             onChanged: _savingDoNotDisturb ? null : _setDoNotDisturbEnabled,
-            secondary: const Icon(Icons.do_not_disturb_on_outlined),
+            secondary: const SettingsIconSlot(
+              icon: Icons.do_not_disturb_on_outlined,
+            ),
             title: Text(_isWindows ? '开始时提醒开启 Windows 系统专注' : '专注状态将手机设为勿扰模式'),
             subtitle: _isWindows
                 ? Text(
                     _focusPreferences.enableDoNotDisturb
-                        ? '已开启提醒；请在 Windows“时钟”中手动启动系统专注。'
-                        : '关闭后不再提醒；焦点哔哩不会修改 Windows 的全局通知设置。',
+                        ? '已开启提醒，请在 Windows“时钟”中手动启动'
+                        : '已关闭',
                   )
                 : Text(
                     !_focusPreferences.enableDoNotDisturb
-                        ? '关闭时不会修改手机的勿扰状态。'
+                        ? '已关闭'
                         : _hasDoNotDisturbAccess
-                        ? '已授权；播放时开启，暂停或结束时恢复，快进不会反复切换。'
-                        : '尚未授权；每次开始专注都会检查并提示。',
+                        ? '已授权，播放时开启，暂停或结束时恢复'
+                        : '尚未授权',
                   ),
           ),
       ],
@@ -1506,21 +1880,27 @@ class _PersonalizationSettingsPageState
         if ((widget.appPlatform ?? AppPlatformDetector.current).isMobile)
           _buildLayoutModeTile(),
         _buildThemeModeTile(themeModeController),
+        _buildThemeColorTile(themeModeController),
         const VideoTagSetting(key: Key('video-tag-mode')),
+        ..._buildVisualPreferenceTiles(),
         ListTile(
           key: const Key('ui-text-size-preference'),
-          leading: const Icon(Icons.text_fields),
+          leading: const SettingsIconSlot(icon: Icons.text_fields),
           title: const Text('界面文字大小'),
-          subtitle: const Text('独立调整界面文字，保留系统字号；字幕字号单独设置'),
+          subtitle: const Text('独立调整应用界面文字大小'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context).push<void>(
             MaterialPageRoute(builder: (_) => const AppTextSizePage()),
           ),
         ),
-        _buildThemeColorTile(themeModeController),
+      ],
+      secondaryTitle: '应用维护',
+      secondaryChildren: [
         ListTile(
           key: const Key('open-android-permissions'),
-          leading: const Icon(Icons.admin_panel_settings_outlined),
+          leading: const SettingsIconSlot(
+            icon: Icons.admin_panel_settings_outlined,
+          ),
           title: Text(
             usesWindowsCapabilities || usesUnavailableCapabilities
                 ? '系统能力'
@@ -1551,13 +1931,15 @@ class _PersonalizationSettingsPageState
               ? null
               : (bool enabled) =>
                     _setUpdateCheckEnabled(updateController, enabled),
-          secondary: const Icon(Icons.system_update_alt_rounded),
+          secondary: const SettingsIconSlot(
+            icon: Icons.system_update_alt_rounded,
+          ),
           title: const Text('启动时检查更新'),
-          subtitle: const Text('每次启动从 GitHub Release 检查新的正式版本。'),
+          subtitle: const Text('启动时自动检查新版本'),
         ),
         ListTile(
           key: const Key('open-http-user-agent-settings'),
-          leading: const Icon(Icons.http_rounded),
+          leading: const SettingsIconSlot(icon: Icons.http_rounded),
           title: const Text('HTTP User-Agent'),
           subtitle: const Text('普通网络请求的兼容标识 · 可恢复默认'),
           trailing: const Icon(Icons.chevron_right),
@@ -1569,7 +1951,7 @@ class _PersonalizationSettingsPageState
         ),
         ListTile(
           key: const Key('open-cache-management'),
-          leading: const Icon(Icons.storage_outlined),
+          leading: const SettingsIconSlot(icon: Icons.storage_outlined),
           title: const Text('缓存管理'),
           subtitle: const Text('图片、视频和字幕 · 上限与自动清理'),
           trailing: const Icon(Icons.chevron_right_rounded),
@@ -1577,19 +1959,10 @@ class _PersonalizationSettingsPageState
           onTap: () =>
               Navigator.of(context).pushNamed(AppRoutes.cacheManagement),
         ),
-        ListTile(
-          key: const Key('open-data-transfer'),
-          leading: const Icon(Icons.import_export_rounded),
-          title: const Text('数据导入与导出'),
-          subtitle: const Text('统一数据包、登录信息、设置迁移与恢复默认设置'),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(builder: (_) => const DataTransferPage()),
-          ),
-        ),
+        _buildDataTransferTile(),
         ListTile(
           key: const Key('open-about-page'),
-          leading: const Icon(Icons.info_outline_rounded),
+          leading: const SettingsIconSlot(icon: Icons.info_outline_rounded),
           title: const Text('关于'),
           subtitle: Text(
             releaseHighlights.isNotEmpty
@@ -1629,6 +2002,8 @@ class _PersonalizationSettingsPageState
     required IconData icon,
     required String title,
     required List<Widget> children,
+    String? secondaryTitle,
+    List<Widget> secondaryChildren = const [],
   }) {
     return SettingsSearchSection(
       key: key,
@@ -1637,6 +2012,8 @@ class _PersonalizationSettingsPageState
       query: _settingsLevel == _SettingsLevel.overview
           ? _settingsSearch.text
           : '',
+      secondaryTitle: secondaryTitle,
+      secondaryChildren: secondaryChildren,
       children: children,
     );
   }
@@ -1651,108 +2028,202 @@ class _PersonalizationSettingsPageState
   }) {
     return ListTile(
       key: key,
-      leading: Icon(icon),
+      leading: SettingsIconSlot(icon: icon),
       title: Text(title),
       subtitle: Text(subtitle),
       trailing: const Icon(Icons.chevron_right_rounded),
-      // 分类入口函数在当前设置路由内切换层级，保留已经加载的设置状态。
-      onTap: () => setState(() => _settingsLevel = level),
+      selected: _settingsLevel == level,
+      selectedTileColor: V7ThemeTokens.of(context).accentSoft,
+      selectedColor: V7ThemeTokens.of(context).accentText,
+      onTap: () {
+        FocusScope.of(context).unfocus();
+        setState(() {
+          _settingsSearch.clear();
+          _settingsLevel = level;
+        });
+      },
     );
   }
 
-  /// 创建分类首页或实际可操作搜索结果，无匹配提示与结果共用同一筛选。
-  Widget _buildSettingsOverview(
-    AppUpdateController updateController,
-    AppThemeModeController themeController,
-  ) {
-    final query = _settingsSearch.text.trim().toLowerCase();
-    final sections = query.isEmpty
-        ? <SettingsSearchSection>[]
-        : [
-            _buildAccountAndPrivacySection(),
-            _buildPlaybackAndFocusSection(),
-            _buildApplicationSection(updateController, themeController),
-          ];
-    return SingleChildScrollView(
-      key: const Key('settings-overview-list'),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        children: <Widget>[
-          TextField(
-            key: const Key('settings-search'),
-            controller: _settingsSearch,
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.search),
-              hintText: '搜索设置项目',
-              suffixIcon: query.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空搜索',
-                      icon: const Icon(Icons.close),
-                      onPressed: () => setState(_settingsSearch.clear),
-                    ),
-            ),
-            onChanged: (_) => setState(() {}),
+  /// Builds the shared ceramic search field for the overview and desktop rail.
+  Widget _buildSettingsSearchField() {
+    final tokens = V7ThemeTokens.of(context);
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: tokens.borderStrong),
+    );
+    return V7CeramicCard(
+      radius: 12,
+      highlight: false,
+      child: TextField(
+        key: const Key('settings-search'),
+        controller: _settingsSearch,
+        decoration: InputDecoration(
+          border: border,
+          enabledBorder: border,
+          focusedBorder: border.copyWith(
+            borderSide: BorderSide(color: tokens.accentText, width: 2),
           ),
-          const SizedBox(height: 16),
-          if (query.isNotEmpty) ...[
-            if (sections.every((section) => section.isEmpty))
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Text('没有匹配的设置项目'),
-              ),
-            ...sections,
-          ] else ...[
-            _buildSettingsCategoryTile(
-              key: const Key('open-account-privacy-settings'),
-              icon: Icons.admin_panel_settings_outlined,
-              title: '账号与隐私',
-              subtitle: '账号只读、剪贴板与本机记录',
-              level: _SettingsLevel.accountAndPrivacy,
-            ),
-            const Divider(height: 1),
-            _buildSettingsCategoryTile(
-              key: const Key('open-playback-focus-settings'),
-              icon: Icons.play_circle_outline_rounded,
-              title: '播放与专注',
-              subtitle: '清晰度、播放器手势与专注模式',
-              level: _SettingsLevel.playbackAndFocus,
-            ),
-            const Divider(height: 1),
-            _buildSettingsCategoryTile(
-              key: const Key('open-appearance-application-settings'),
-              icon: Icons.tune_rounded,
-              title: '外观与应用',
-              subtitle: '主题、权限、更新、缓存与版本',
-              level: _SettingsLevel.appearanceAndApplication,
-            ),
-          ],
+          filled: true,
+          fillColor: tokens.surface,
+          prefixIcon: Icon(Icons.search_rounded, color: tokens.textMuted),
+          hintText: '搜索设置项目',
+          suffixIcon: _settingsSearch.text.trim().isEmpty
+              ? null
+              : IconButton(
+                  tooltip: '清空搜索',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(_settingsSearch.clear),
+                ),
+        ),
+        onChanged: (_) =>
+            setState(() => _settingsLevel = _SettingsLevel.overview),
+      ),
+    );
+  }
+
+  /// Displays the same three category destinations on phone and desktop.
+  Widget _buildSettingsCategories() {
+    final tokens = V7ThemeTokens.of(context);
+    return V7CeramicCard(
+      child: Column(
+        children: [
+          _buildSettingsCategoryTile(
+            key: const Key('open-account-privacy-settings'),
+            icon: Icons.admin_panel_settings_outlined,
+            title: '账号与隐私',
+            subtitle: '账号只读、剪贴板与本机记录',
+            level: _SettingsLevel.accountAndPrivacy,
+          ),
+          Divider(height: 1, color: tokens.border),
+          _buildSettingsCategoryTile(
+            key: const Key('open-playback-focus-settings'),
+            icon: Icons.play_circle_outline_rounded,
+            title: '播放与专注',
+            subtitle: '清晰度、播放器手势与专注模式',
+            level: _SettingsLevel.playbackAndFocus,
+          ),
+          Divider(height: 1, color: tokens.border),
+          _buildSettingsCategoryTile(
+            key: const Key('open-appearance-application-settings'),
+            icon: Icons.tune_rounded,
+            title: '外观与应用',
+            subtitle: '主题、权限、更新、缓存与版本',
+            level: _SettingsLevel.appearanceAndApplication,
+          ),
         ],
       ),
     );
   }
 
-  /// 根据当前层级创建设置首页或对应二级页面内容。
+  /// Uses the exact settings rows in search results, with only matching sections.
+  Widget _buildSettingsResults(
+    AppUpdateController updateController,
+    AppThemeModeController themeController,
+  ) {
+    final sections = [
+      _buildAccountAndPrivacySection(),
+      _buildPlaybackAndFocusSection(),
+      _buildApplicationSection(updateController, themeController),
+    ].where((section) => !section.isEmpty).toList();
+    if (sections.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(24),
+        child: Center(child: Text('没有匹配的设置项目')),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var index = 0; index < sections.length; index++) ...[
+          if (index > 0) const SizedBox(height: 12),
+          sections[index],
+        ],
+      ],
+    );
+  }
+
+  /// Keeps one active category and gives desktop search and results separate panes.
   Widget _buildSettingsBody(
     AppUpdateController updateController,
     AppThemeModeController themeModeController,
   ) {
-    if (_settingsLevel == _SettingsLevel.overview) {
-      return _buildSettingsOverview(updateController, themeModeController);
-    }
-    final Widget section = switch (_settingsLevel) {
+    final overview = _settingsLevel == _SettingsLevel.overview;
+    final searching = _settingsSearch.text.trim().isNotEmpty;
+    final section = switch (_settingsLevel) {
       _SettingsLevel.accountAndPrivacy => _buildAccountAndPrivacySection(),
       _SettingsLevel.playbackAndFocus => _buildPlaybackAndFocusSection(),
       _SettingsLevel.appearanceAndApplication => _buildApplicationSection(
         updateController,
         themeModeController,
       ),
-      _SettingsLevel.overview => const SizedBox.shrink(),
+      _SettingsLevel.overview =>
+        searching
+            ? _buildSettingsResults(updateController, themeModeController)
+            : _buildSettingsCategories(),
     };
-    return SingleChildScrollView(
-      key: const Key('settings-detail-page'),
-      padding: const EdgeInsets.all(16),
-      child: section,
+    final pageKey = Key(
+      overview ? 'settings-overview-list' : 'settings-detail-page',
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide =
+            constraints.maxWidth >= 1000 &&
+            MediaQuery.textScalerOf(context).scale(16) <= 20;
+        if (wide) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 228,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Column(
+                      children: [
+                        _buildSettingsSearchField(),
+                        if (!overview || searching) ...[
+                          const SizedBox(height: 12),
+                          _buildSettingsCategories(),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: KeyedSubtree(
+                    key: ValueKey(_settingsLevel),
+                    child: SingleChildScrollView(
+                      key: pageKey,
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: section,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        return KeyedSubtree(
+          key: ValueKey(_settingsLevel),
+          child: SingleChildScrollView(
+            key: pageKey,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (overview) ...[
+                  _buildSettingsSearchField(),
+                  const SizedBox(height: 16),
+                ],
+                section,
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1781,6 +2252,7 @@ class _PersonalizationSettingsPageState
   /// 创建带分类首页和二级内容页的个性化设置页面。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
     final AppUpdateController updateController =
         AppUpdateScope.maybeOf(context) ?? _fallbackUpdateController;
     final AppThemeModeController themeModeController =
@@ -1792,7 +2264,10 @@ class _PersonalizationSettingsPageState
       canPop: _settingsLevel == _SettingsLevel.overview,
       onPopInvokedWithResult: _handleSettingsPop,
       child: Scaffold(
+        backgroundColor: tokens.bg,
         appBar: AppBar(
+          backgroundColor: tokens.bg,
+          foregroundColor: tokens.text,
           leading: _settingsLevel == _SettingsLevel.overview
               ? null
               : IconButton(
@@ -1805,7 +2280,7 @@ class _PersonalizationSettingsPageState
           title: Text(_pageTitle),
         ),
         body: AdaptivePageFrame(
-          maxWidth: 900,
+          maxWidth: 1160,
           child: _loading
               ? const Center(child: CircularProgressIndicator())
               : _buildSettingsBody(updateController, themeModeController),
@@ -1814,10 +2289,11 @@ class _PersonalizationSettingsPageState
     );
   }
 
-  /// 释放独立页面的后备更新控制器和监听器。
+  /// Releases the search field and the settings page's own fallback controllers.
   @override
   void dispose() {
     _settingsSearch.dispose();
+    _fallbackVisualController?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _fallbackUpdateController
       ..removeListener(_handleFallbackUpdateChanged)

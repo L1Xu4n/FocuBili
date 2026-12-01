@@ -165,6 +165,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  /// 验证键盘打开时仍能滚动到开始按钮，重开后可继续管理同一次会话。
   testWidgets(
     'large focus sheet remains usable with a keyboard and after reopen',
     (tester) async {
@@ -210,6 +211,8 @@ void main() {
           ),
         ),
       );
+
+      /// 从页面上的入口打开播放器专注面板，等待弹出动画完成。
       Future<void> open() async {
         await tester.tap(find.text('打开专注'));
         await tester.pumpAndSettle();
@@ -226,10 +229,13 @@ void main() {
       await tester.pumpAndSettle();
       await _capture(tester, key, '05-focus-keyboard');
       expect(tester.takeException(), isNull);
+      final start = find.byKey(const Key('start-player-focus'));
+      await tester.ensureVisible(start);
+      await tester.pumpAndSettle();
+      expect(start.hitTestable(), findsOneWidget);
       tester.view.resetViewInsets();
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
-      final start = find.byKey(const Key('start-player-focus'));
       await tester.ensureVisible(start);
       await tester.pumpAndSettle();
       await tester.tap(start);

@@ -234,12 +234,22 @@ class _DetailMeta extends StatelessWidget {
   /// 创建水平排列的图标与文字。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Icon(icon, size: 16),
+        Icon(icon, size: 15, color: tokens.textMuted),
         const SizedBox(width: 4),
-        Text(text, style: Theme.of(context).textTheme.bodySmall),
+        Flexible(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+          ),
+        ),
       ],
     );
   }

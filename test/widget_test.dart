@@ -7291,7 +7291,7 @@ void main() {
     await openPlayerTools(tester);
     await tapPlayerTool(tester, 'sleep-timer-menu-item');
     await tester.pumpAndSettle();
-    expect(find.text('剩余次数：1 次后暂停（含当前这一轮）'), findsOneWidget);
+    expect(find.text('剩余次数：1 次后暂停'), findsOneWidget);
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
 

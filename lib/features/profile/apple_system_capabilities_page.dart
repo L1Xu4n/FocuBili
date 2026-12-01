@@ -52,23 +52,19 @@ class _AppleCapabilitiesState extends State<AppleSystemCapabilitiesPage> {
         ),
         const ListTile(
           title: Text('后台听视频'),
-          subtitle: Text('播放音频时使用系统音频会话，可从锁屏或控制中心暂停、继续及跳转。系统中断和耳机拔出时暂停。'),
+          subtitle: Text('支持锁屏与控制中心控制，拔出耳机或系统中断时自动暂停。'),
         ),
         const ListTile(
           title: Text('离线下载'),
-          subtitle: Text(
-            '支持应用内下载、暂停与续传。iOS 可能在应用进入后台后挂起下载，回到应用可继续；不会申请无关后台权限。',
-          ),
+          subtitle: Text('支持暂停与续传；切至后台可能暂停，回到应用后可继续。'),
         ),
         const ListTile(
           title: Text('系统专注 / 勿扰'),
-          subtitle: Text('由系统控制，请在控制中心手动设置；第三方应用不能自动切换。'),
+          subtitle: Text('由系统控制，请在控制中心手动设置。'),
         ),
         const ListTile(
           title: Text('画中画'),
-          subtitle: Text(
-            'iOS 15 及以上可请求系统画中画；Mac 使用已验证完整画面的原生置顶小窗，提供播放、暂停和跳转。小窗不包含 Flutter 弹幕与字幕叠加。',
-          ),
+          subtitle: Text('iOS 15+ 支持系统画中画；macOS 支持原生置顶小窗，不含弹幕与字幕。'),
         ),
       ],
     ),

@@ -4,37 +4,56 @@ import 'package:flutter/material.dart';
 
 import '../../core/layout/adaptive_layout.dart';
 import '../../core/router/app_router.dart';
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
+import '../../services/bilibili_auth_service.dart';
 import '../../services/subscription_service.dart';
+import '../../services/visual_preferences_service.dart';
+import '../focus/focus_timer_scope.dart';
 import '../home/home_page.dart';
+import '../learning/learning_list_page.dart';
 import '../profile/profile_page.dart';
 import '../search/search_page.dart';
 import '../subscriptions/subscription_updates_page.dart';
+import 'global_navigation_drawer.dart';
+import 'shell_destination.dart';
 
-/// 应用主框架，负责首页、搜索和“我的”三个一级页面的切换。
+export 'shell_destination.dart' show MainShellScope, ShellDestination;
+
+/// 持有五个一级页面、宽屏侧栏和手机全局导航。
 class MainShell extends StatefulWidget {
+  /// 测试可注入订阅服务，应用使用现有的共享实例。
   const MainShell({super.key, this.subscriptionService});
 
   final SubscriptionService? subscriptionService;
 
-  /// 创建主框架的可变状态，用于保存当前一级页面位置。
+  /// 创建主框架的导航与页面状态。
   @override
   State<MainShell> createState() => _MainShellState();
 }
 
-/// 保存主框架页面状态，并负责不经过中间页的水平过渡动画。
 class _MainShellState extends State<MainShell>
     with SingleTickerProviderStateMixin {
   late final AnimationController _navigationController;
-  final _homePageKey = GlobalKey();
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   late final SubscriptionService _subscriptions =
       widget.subscriptionService ?? SubscriptionService.instance;
-  static const _subscriptionDestinationIndex = 3;
-  int _currentIndex = 0;
-  int? _transitionFrom;
-  int? _transitionTo;
+  final Set<ShellDestination> _mountedDestinations = {
+    ShellDestination.home,
+    ShellDestination.search,
+    ShellDestination.profile,
+  };
+  ShellDestination _current = ShellDestination.home;
+  ShellDestination? _transitionFrom;
+  ShellDestination? _transitionTo;
+  LocalHistoryEntry? _destinationHistory;
   int _homeRefreshGeneration = 0;
+  BilibiliSessionState _session = const BilibiliSessionState.signedOut();
 
-  /// 初始化一级页面过渡控制器，并在动画完成后提交目标页面索引。
+  /// 过渡开始时即公布导航选中项。
+  ShellDestination get _selected => _transitionTo ?? _current;
+
+  /// 初始化原有的手机一级切页动画。
   @override
   void initState() {
     super.initState();
@@ -44,258 +63,361 @@ class _MainShellState extends State<MainShell>
     )..addStatusListener(_handleNavigationStatus);
   }
 
-  /// 切换到指定一级页面；只让当前页和目标页参与直接滑入动画。
-  void _selectPage(int index) {
-    if (index < 0 ||
-        index > 2 ||
-        index == _currentIndex ||
-        _transitionTo != null) {
-      return;
-    }
-    // 一级页面会常驻组件树；切走前必须解除当前输入焦点，避免隐藏搜索框继续接收键盘输入。
-    FocusManager.instance.primaryFocus?.unfocus();
-    if (AdaptiveLayout.usesWorkspace(MediaQuery.sizeOf(context))) {
-      _navigationController.stop();
-      setState(() {
-        _currentIndex = index;
-        _transitionFrom = null;
-        _transitionTo = null;
-        if (index == 0) {
-          _homeRefreshGeneration += 1;
-        }
-      });
-      return;
-    }
-    setState(() {
-      _transitionFrom = _currentIndex;
-      _transitionTo = index;
-      if (index == 0) {
-        _homeRefreshGeneration += 1;
-      }
-    });
-    unawaited(_navigationController.forward(from: 0));
+  /// 按实际横向窗口判断工作台，键盘弹出时维持同一个框架。
+  bool _usesWorkspace(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final padding = MediaQuery.viewPaddingOf(context);
+    return AdaptiveLayout.usesWorkspace(size) &&
+        AdaptiveLayout.usesWorkspace(
+          Size(size.width - padding.horizontal, size.height - padding.top),
+        );
   }
 
-  /// 动画完成后提交目标页面，让隐藏页面继续保留在同一层级中。
-  void _handleNavigationStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed || !mounted) {
+  /// 窗口切换为工作台时取消页内返回箭头，保留系统返回。
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final history = _destinationHistory;
+    if (history != null &&
+        history.impliesAppBarDismissal == _usesWorkspace(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _updateDestinationHistory(_selected);
+      });
+    }
+  }
+
+  /// 将非首页作为一条本地返回记录，和抽屉共用当前路由的返回栈。
+  void _updateDestinationHistory(ShellDestination destination) {
+    final history = _destinationHistory;
+    if (destination == ShellDestination.home) {
+      _destinationHistory = null;
+      history?.remove();
       return;
     }
-    final int? targetIndex = _transitionTo;
-    if (targetIndex == null) {
+    final showBackButton = !_usesWorkspace(context);
+    if (history?.impliesAppBarDismissal == showBackButton) return;
+    final route = ModalRoute.of(context);
+    if (route == null) return;
+    _destinationHistory = null;
+    history?.remove();
+    final nextHistory = LocalHistoryEntry(
+      impliesAppBarDismissal: showBackButton,
+      onRemove: _onDestinationBack,
+    );
+    _destinationHistory = nextHistory;
+    route.addLocalHistoryEntry(nextHistory);
+  }
+
+  /// 系统消费一级页返回记录时切回首页。
+  void _onDestinationBack() {
+    if (_destinationHistory == null) return;
+    _destinationHistory = null;
+    if (mounted) _selectDestination(ShellDestination.home);
+  }
+
+  /// 首次选择时挂载页面，之后保留页面、滚动和表单状态。
+  void _selectDestination(ShellDestination destination) {
+    _closeNavigationDrawer();
+    final previous = _selected;
+    if (destination == previous) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _updateDestinationHistory(destination);
+    final animate =
+        !_usesWorkspace(context) && !MediaQuery.disableAnimationsOf(context);
+    _navigationController.stop();
+    setState(() {
+      _mountedDestinations.add(destination);
+      if (destination == ShellDestination.home) _homeRefreshGeneration++;
+      _current = animate ? previous : destination;
+      _transitionFrom = animate ? previous : null;
+      _transitionTo = animate ? destination : null;
+    });
+    if (animate) unawaited(_navigationController.forward(from: 0));
+  }
+
+  /// 提交动画目标页，让原页面恢复到离屏状态。
+  void _handleNavigationStatus(AnimationStatus status) {
+    final target = _transitionTo;
+    if (status != AnimationStatus.completed || !mounted || target == null) {
       return;
     }
     setState(() {
-      _currentIndex = targetIndex;
+      _current = target;
       _transitionFrom = null;
       _transitionTo = null;
     });
   }
 
-  /// 从首页的搜索入口直接切换到搜索页面。
-  void _openSearch() {
-    _selectPage(1);
+  /// 从首页搜索按钮直接切换到搜索。
+  void _openSearch() => _selectDestination(ShellDestination.search);
+
+  /// 一级页面的显式返回按钮回到首页。
+  void _openHome() => _selectDestination(ShellDestination.home);
+
+  /// 关闭键盘并打开手机右侧导航抽屉。
+  void _openNavigationDrawer() {
+    if (_usesWorkspace(context)) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _scaffoldKey.currentState?.openEndDrawer();
   }
 
-  /// 从“我的”页返回首页，并触发首页重新读取学习清单和账号头像。
-  void _openHome() {
-    _selectPage(0);
+  /// 关闭右侧导航抽屉，留在当前一级页。
+  void _closeNavigationDrawer() => _scaffoldKey.currentState?.closeEndDrawer();
+
+  /// 关闭抽屉后打开应用设置，返回时仍在原来的一级页。
+  void _openSettings() {
+    _closeNavigationDrawer();
+    unawaited(
+      Navigator.of(context).pushNamed<void>(AppRoutes.personalizationSettings),
+    );
   }
 
-  /// 从首页右上角的账号入口打开“我的”页。
-  void _openProfile() {
-    _selectPage(2);
+  /// 复用首页已经读取的账号信息，避免打开导航时重复查询。
+  void _updateAccount(BilibiliSessionState session) {
+    if (_session != session) setState(() => _session = session);
   }
 
-  /// 处理 Android 系统返回：搜索页和“我的”页先回首页，首页再交给系统退出。
-  void _handleSystemBack(bool didPop, Object? result) {
-    if (didPop || _transitionTo != null || _currentIndex == 0) {
-      return;
-    }
-    _openHome();
-  }
-
-  /// 创建需要挂载到主框架的三个一级页面，并保持它们的顺序稳定。
-  List<Widget> _buildPages({
-    required bool workspace,
-    required bool homeWorkspace,
-  }) {
-    return <Widget>[
-      HomePage(
-        key: _homePageKey,
-        workspace: homeWorkspace,
-        onSearchRequested: _openSearch,
-        onProfileRequested: _openProfile,
-        refreshGeneration: _homeRefreshGeneration,
-        subscriptionService: _subscriptions,
-      ),
-      SearchPage(onBackRequested: workspace ? null : _openHome),
-      ProfilePage(onBackRequested: workspace ? null : _openHome),
-    ];
-  }
-
-  /// 创建横屏平板和桌面宽窗口使用的左侧一级导航。
-  Widget _buildWorkspaceNavigation(
-    Size windowSize, {
-    required bool showSubscription,
-    required bool showAbout,
-  }) {
-    final bool extended = AdaptiveLayout.usesExpandedWorkspace(windowSize);
-    return NavigationRail(
-      key: const Key('workspace-navigation-rail'),
-      selectedIndex: _currentIndex,
-      extended: extended,
-      minWidth: AdaptiveLayout.compactNavigationWidth,
-      minExtendedWidth: AdaptiveLayout.expandedNavigationWidth,
-      labelType: extended
-          ? NavigationRailLabelType.none
-          : NavigationRailLabelType.all,
-      leading: Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: _buildWorkspaceLogo(showAbout: showAbout),
-      ),
-      destinations: <NavigationRailDestination>[
-        const NavigationRailDestination(
-          icon: Icon(Icons.home_outlined),
-          selectedIcon: Icon(Icons.home_rounded),
-          label: Text('首页'),
+  /// 只为已访问的目的地构造对应页面。
+  Widget _buildPage(ShellDestination destination, bool workspace) =>
+      switch (destination) {
+        ShellDestination.home => HomePage(
+          workspace: workspace,
+          onSearchRequested: _openSearch,
+          onOpenNavigation: _openNavigationDrawer,
+          onSessionChanged: _updateAccount,
+          refreshGeneration: _homeRefreshGeneration,
+          subscriptionService: _subscriptions,
         ),
-        const NavigationRailDestination(
-          icon: Icon(Icons.search_rounded),
-          selectedIcon: Icon(Icons.manage_search_rounded),
-          label: Text('搜索'),
+        ShellDestination.search => SearchPage(
+          onBackRequested: workspace ? null : _openHome,
         ),
-        const NavigationRailDestination(
-          icon: Icon(Icons.person_outline_rounded),
-          selectedIcon: Icon(Icons.person_rounded),
-          label: Text('我的'),
+        ShellDestination.learning => LearningListPage(
+          initialViewMode: LearningListViewMode.today,
+          embeddedInShell: workspace,
+          onOpenNavigation: workspace ? null : _openNavigationDrawer,
         ),
-        if (showSubscription) _buildWorkspaceSubscriptionDestination(),
-      ],
-      scrollable: showSubscription,
-      onDestinationSelected: (index) {
-        if (index == _subscriptionDestinationIndex) {
-          Navigator.of(context).push<void>(
-            MaterialPageRoute(
-              builder: (_) => SubscriptionUpdatesPage(service: _subscriptions),
-            ),
-          );
-        } else {
-          _selectPage(index);
-        }
-      },
-    );
-  }
+        ShellDestination.subscriptions => SubscriptionUpdatesPage(
+          service: _subscriptions,
+          embeddedInShell: workspace,
+        ),
+        ShellDestination.profile => ProfilePage(
+          onBackRequested: workspace ? null : _openHome,
+        ),
+      };
 
-  /// 宽屏首页复用品牌图标，保留原先平板简介中的关于入口。
-  Widget _buildWorkspaceLogo({required bool showAbout}) {
-    final radius = BorderRadius.circular(12);
-    final logo = ClipRRect(
-      borderRadius: radius,
-      child: Image.asset(
-        'assets/icon/focubili_icon.png',
-        width: 42,
-        height: 42,
-      ),
-    );
-    if (!showAbout) return logo;
-    return IconButton(
-      key: const Key('workspace-navigation-open-about'),
-      tooltip: '关于焦点哔哩',
-      style: IconButton.styleFrom(
-        padding: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(borderRadius: radius),
-      ),
-      onPressed: () => Navigator.of(context).pushNamed(AppRoutes.about),
-      icon: logo,
-    );
-  }
-
-  /// 复用侧栏入口的悬停、按压和键盘焦点反馈，但打开独立路由。
-  NavigationRailDestination _buildWorkspaceSubscriptionDestination() {
-    final unread = _subscriptions.unreadCount;
-    const icon = Icon(Icons.rss_feed);
-    return NavigationRailDestination(
-      icon: KeyedSubtree(
-        key: const Key('workspace-navigation-open-subscription'),
-        child: unread == 0 ? icon : Badge.count(count: unread, child: icon),
-      ),
-      label: Text(
-        '焦点订阅',
-        semanticsLabel: unread == 0 ? '焦点订阅' : '焦点订阅，$unread 条未读',
-      ),
-    );
-  }
-
-  /// 创建保持三个一级页面状态的页面堆栈，手机端可选择启用水平切换动画。
-  Widget _buildPageStack({
-    required List<Widget> pages,
+  /// 仅绘制起点和终点，其余页面保留状态并暂停键盘输入与动画。
+  Widget _buildPageLayer(
+    ShellDestination destination,
+    Widget page, {
     required double width,
     required bool animate,
   }) {
-    if (!animate) {
-      return Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          for (int index = 0; index < pages.length; index++)
-            Positioned.fill(
-              child: Offstage(
-                offstage: index != _currentIndex,
-                child: ExcludeFocus(
-                  excluding: index != _currentIndex,
-                  child: TickerMode(
-                    enabled: index == _currentIndex,
-                    child: pages[index],
+    final from = _transitionFrom;
+    final to = _transitionTo;
+    final transitioning = animate && from != null && to != null;
+    final visible =
+        destination == _selected || (transitioning && destination == from);
+    double offset = 0;
+    if (transitioning) {
+      final progress = Curves.easeOutCubic.transform(
+        _navigationController.value,
+      );
+      final direction = to.index > from.index ? 1 : -1;
+      offset =
+          (destination == to ? 1 - progress : -progress) * direction * width;
+    }
+    return Positioned.fill(
+      key: ValueKey(destination),
+      child: Offstage(
+        offstage: !visible,
+        child: ExcludeFocus(
+          excluding: destination != _selected,
+          child: TickerMode(
+            enabled: visible,
+            child: Transform.translate(offset: Offset(offset, 0), child: page),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 创建五个常用目的地与始终可达的底部设置入口。
+  Widget _buildWorkspaceRail(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
+    final focus = FocusTimerScope.of(context);
+    final desktop = AdaptiveLayout.isDesktopPlatform(theme.platform);
+    const subscriptionKey = Key('workspace-navigation-open-subscription');
+    return ListenableBuilder(
+      listenable: Listenable.merge([_subscriptions, focus]),
+      builder: (context, _) {
+        final unread = visibleSubscriptionUnread(
+          context,
+          _subscriptions,
+          focusActive: focus.hasActiveSession,
+        );
+        final tabular =
+            VisualPreferencesScope.maybeOf(context)?.preferences.tabularTime ??
+            true;
+        return SizedBox(
+          key: const Key('workspace-navigation-rail'),
+          width: AdaptiveLayout.workspaceNavigationWidth(theme.platform),
+          child: Material(
+            color: tokens.railBg,
+            child: SafeArea(
+              top: false,
+              left: false,
+              right: false,
+              minimum: const EdgeInsets.fromLTRB(6, 8, 6, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Center(child: _buildWorkspaceLogo(context)),
+                          const SizedBox(height: 8),
+                          for (final destination in ShellDestination.values)
+                            _buildRailAction(
+                              context,
+                              key: destination == ShellDestination.subscriptions
+                                  ? subscriptionKey
+                                  : Key(
+                                      'workspace-navigation-${destination.name}',
+                                    ),
+                              icon: destination.icon,
+                              label: destination.label,
+                              selected: destination == _selected,
+                              unread:
+                                  destination == ShellDestination.subscriptions
+                                  ? unread
+                                  : 0,
+                              minHeight: desktop ? 44 : 50,
+                              onTap: () => _selectDestination(destination),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  if (focus.hasActiveSession)
+                    Center(
+                      child: Tooltip(
+                        message: focus.isInPauseGrace ? '思考缓冲' : '专注护航中',
+                        child: DecoratedBox(
+                          key: const Key('workspace-focus-timer'),
+                          decoration: BoxDecoration(
+                            color: tokens.accentSoft,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              focusNavigationTime(focus),
+                              style: v7TabularFiguresStyle(
+                                theme.textTheme.labelSmall?.copyWith(
+                                  color: tokens.accentText,
+                                ),
+                                enabled: tabular,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  _buildRailAction(
+                    context,
+                    key: const Key('workspace-navigation-open-settings'),
+                    icon: Icons.settings_outlined,
+                    label: '设置',
+                    minHeight: desktop ? 44 : 48,
+                    onTap: _openSettings,
+                  ),
+                ],
               ),
             ),
-        ],
-      );
-    }
-    return AnimatedBuilder(
-      animation: _navigationController,
-      builder: (BuildContext context, Widget? child) {
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            for (int index = 0; index < pages.length; index++)
-              _buildPageLayer(pages[index], index, width),
-          ],
+          ),
         );
       },
     );
   }
 
-  /// 创建一个页面层；过渡期间目标页从相邻方向滑入，搜索页不会被绘制。
-  Widget _buildPageLayer(Widget page, int index, double width) {
-    final int? transitionFrom = _transitionFrom;
-    final int? transitionTo = _transitionTo;
-    final bool transitioning = transitionFrom != null && transitionTo != null;
-    final bool isVisible = transitioning
-        ? index == transitionFrom || index == transitionTo
-        : index == _currentIndex;
-    final double progress = Curves.easeOutCubic.transform(
-      _navigationController.value,
-    );
-    final double direction = transitioning && transitionTo > transitionFrom
-        ? 1
-        : -1;
-    final double translation = !transitioning
-        ? 0
-        : index == transitionTo
-        ? (1 - progress) * direction * width
-        : -progress * direction * width;
-    return Positioned.fill(
-      child: Offstage(
-        offstage: !isVisible,
-        child: ExcludeFocus(
-          excluding: index != (_transitionTo ?? _currentIndex),
-          child: TickerMode(
-            enabled: isVisible,
-            child: Transform.translate(
-              offset: Offset(translation, 0),
-              child: page,
+  /// 保留品牌图标通往关于页面的入口。
+  Widget _buildWorkspaceLogo(BuildContext context) => IconButton(
+    key: const Key('workspace-navigation-open-about'),
+    tooltip: '关于焦点哔哩',
+    onPressed: () => Navigator.of(context).pushNamed(AppRoutes.about),
+    icon: ClipRRect(
+      borderRadius: BorderRadius.circular(9),
+      child: Image.asset(
+        'assets/icon/focubili_icon.png',
+        width: 34,
+        height: 34,
+      ),
+    ),
+  );
+
+  /// 创建支持鼠标、键盘和读屏的侧栏按钮。
+  Widget _buildRailAction(
+    BuildContext context, {
+    required Key key,
+    required IconData icon,
+    required String label,
+    required double minHeight,
+    required VoidCallback onTap,
+    bool selected = false,
+    int unread = 0,
+  }) {
+    final tokens = V7ThemeTokens.of(context);
+    final foreground = selected ? tokens.accentText : tokens.textSecondary;
+    final radius = BorderRadius.circular(11);
+    final glyph = Icon(icon, size: 20, color: foreground);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Semantics(
+        selected: selected,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: selected ? tokens.accentSoft : Colors.transparent,
+            borderRadius: radius,
+          ),
+          child: InkWell(
+            key: key,
+            borderRadius: radius,
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minHeight),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ExcludeSemantics(
+                      child: unread > 0
+                          ? Badge.count(count: unread, child: glyph)
+                          : glyph,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      semanticsLabel: unread > 0 ? '$label，$unread 条未读' : null,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: foreground,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -303,76 +425,77 @@ class _MainShellState extends State<MainShell>
     );
   }
 
-  /// 创建直接页面过渡层；各页始终保留在树中，所以搜索输入和滚动状态不会丢失。
+  /// 始终使用同一页面堆栈，旋转和切换输入方式时也保留页面状态。
   @override
   Widget build(BuildContext context) {
-    return PopScope<Object?>(
-      canPop: _currentIndex == 0 && _transitionTo == null,
-      onPopInvokedWithResult: _handleSystemBack,
+    final workspace = _usesWorkspace(context);
+    final tokens = V7ThemeTokens.of(context);
+    final pages = {
+      for (final destination in _mountedDestinations)
+        destination: _buildPage(destination, workspace),
+    };
+    return MainShellScope(
+      openNavigationDrawer: _openNavigationDrawer,
+      selectDestination: _selectDestination,
+      openSettings: _openSettings,
       child: Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: tokens.bg,
+        endDrawer: workspace
+            ? null
+            : GlobalNavigationDrawer(
+                key: const Key('mobile-nav-drawer'),
+                selected: _selected,
+                session: _session,
+                subscription: _subscriptions,
+                onSelect: _selectDestination,
+                onClose: _closeNavigationDrawer,
+                onSettings: _openSettings,
+              ),
         body: SafeArea(
           bottom: false,
           child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final Size windowSize = Size(
-                constraints.maxWidth,
-                constraints.maxHeight,
-              );
-              final bool workspace = AdaptiveLayout.usesWorkspace(windowSize);
-              // 软键盘把可见区域压矮不是旋转，不能让宽竖屏首页切到右侧抽屉。
-              final bool homeWorkspace =
-                  workspace &&
-                  AdaptiveLayout.usesWorkspace(MediaQuery.sizeOf(context));
-              final List<Widget> pages = _buildPages(
-                workspace: workspace,
-                homeWorkspace: homeWorkspace,
-              );
-              final Widget pageStack = ClipRect(
-                child: _buildPageStack(
-                  pages: pages,
-                  width: constraints.maxWidth,
-                  animate: !workspace,
-                ),
-              );
-              if (workspace) {
-                return Row(
-                  children: <Widget>[
-                    ListenableBuilder(
-                      listenable: _subscriptions,
-                      builder: (context, _) {
-                        // 平板只在首页接管旧简介的订阅和关于入口；不改变其他一级页。
-                        final bool showHomeActions =
-                            AdaptiveLayout.isDesktopPlatform(
-                              Theme.of(context).platform,
-                            ) ||
-                            (homeWorkspace && _currentIndex == 0);
-                        return _buildWorkspaceNavigation(
-                          windowSize,
-                          showSubscription:
-                              showHomeActions && _subscriptions.enabled,
-                          showAbout: showHomeActions,
-                        );
-                      },
+            builder: (context, constraints) => Row(
+              children: [
+                if (workspace) ...[
+                  _buildWorkspaceRail(context),
+                  VerticalDivider(width: 1, color: tokens.border),
+                ],
+                Expanded(
+                  key: const ValueKey('shell-content'),
+                  child: ClipRect(
+                    child: AnimatedBuilder(
+                      animation: _navigationController,
+                      builder: (context, _) => Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          for (final entry in pages.entries)
+                            _buildPageLayer(
+                              entry.key,
+                              entry.value,
+                              width: constraints.maxWidth,
+                              animate: !workspace,
+                            ),
+                        ],
+                      ),
                     ),
-                    const VerticalDivider(width: 1),
-                    Expanded(child: pageStack),
-                  ],
-                );
-              }
-              return ClipRect(child: pageStack);
-            },
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  /// 释放页面动画控制器，避免主框架离开后继续持有动画资源。
+  /// 释放动画和属于主框架的返回记录。
   @override
   void dispose() {
-    _navigationController
-      ..removeStatusListener(_handleNavigationStatus)
-      ..dispose();
+    final history = _destinationHistory;
+    _destinationHistory = null;
+    history?.remove();
+    _navigationController.dispose();
     super.dispose();
   }
 }

@@ -599,7 +599,7 @@ void main() {
         client.requests.any((r) => r.uri.path.endsWith('/latest')),
         isFalse,
       );
-      expect(result.message, contains('90'));
+      expect(result.message, '发现更高测试版 1.9.0-beta.10。');
     },
   );
 
@@ -653,7 +653,7 @@ void main() {
       final result = await _check(client);
       expect(result.status, AppUpdateStatus.upToDate);
       expect(result.downloadUrl, isNull);
-      expect(result.message, contains('90'));
+      expect(result.message, '当前已是最新测试版。');
       expect(client.requests, hasLength(1));
     },
   );

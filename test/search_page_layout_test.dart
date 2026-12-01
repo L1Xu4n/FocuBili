@@ -270,11 +270,9 @@ void main() {
     );
     expect(videoInput.decoration?.hintText, '搜索关键词、BV 号或视频链接');
     expect(find.byKey(const Key('search-back-button')), findsNothing);
-    expect(videoInput.decoration?.filled, isTrue);
-    expect(
-      videoInput.decoration?.fillColor,
-      Theme.of(tester.element(find.byType(SearchPage))).scaffoldBackgroundColor,
-    );
+    // The ceramic wrapper paints the search field's shared surface.
+    expect(videoInput.decoration?.filled, isFalse);
+    expect(videoInput.decoration?.enabledBorder, InputBorder.none);
     expect(tester.takeException(), isNull);
   });
 

@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:focubili/features/common/app_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/theme/v7_palette.dart';
+import '../../../core/widgets/v7_surface.dart';
 import '../../../models/player_enhancement.dart';
 import '../../../services/bilibili_image_url_policy.dart';
 
@@ -125,7 +127,7 @@ class VideoChapterStrip extends StatelessWidget {
     if (chapters.isEmpty) {
       return const SizedBox.shrink();
     }
-    final ColorScheme colors = Theme.of(context).colorScheme;
+    final tokens = V7ThemeTokens.of(context);
     final int activeIndex = _activeChapterIndex();
     final labelSize = compact ? 10.0 : 12.0;
     final labelHeight = MediaQuery.textScalerOf(context).scale(labelSize) * 1.2;
@@ -139,11 +141,15 @@ class VideoChapterStrip extends StatelessWidget {
             Expanded(
               flex: math.max(chapters[index].duration.inMilliseconds, 1),
               child: Material(
+                borderRadius: BorderRadius.circular(compact ? 6 : 9),
+                clipBehavior: Clip.antiAlias,
                 color: index == activeIndex
-                    ? colors.primary.withValues(alpha: compact ? 0.72 : 0.2)
+                    ? onDarkSurface
+                          ? tokens.buttonFill
+                          : Color.alphaBlend(tokens.accentSoft, tokens.surface)
                     : onDarkSurface
-                    ? Colors.black45
-                    : colors.surfaceContainerHighest,
+                    ? const Color(0xB3212937)
+                    : tokens.surfaceSubtle,
                 child: InkWell(
                   key: ValueKey<String>('video-chapter-strip-$index'),
                   // 章节条点击函数只跳到对应开始时间，不自动改变播放或暂停状态。
@@ -160,8 +166,8 @@ class VideoChapterStrip extends StatelessWidget {
                             color: onDarkSurface
                                 ? Colors.white
                                 : index == activeIndex
-                                ? colors.primary
-                                : colors.onSurfaceVariant,
+                                ? tokens.accentText
+                                : tokens.textSecondary,
                             fontSize: labelSize,
                             height: 1.2,
                             fontWeight: index == activeIndex
@@ -175,11 +181,7 @@ class VideoChapterStrip extends StatelessWidget {
                 ),
               ),
             ),
-            if (index < chapters.length - 1)
-              ColoredBox(
-                color: onDarkSurface ? Colors.white38 : colors.outlineVariant,
-                child: const SizedBox(width: 1),
-              ),
+            if (index < chapters.length - 1) const SizedBox(width: 2),
           ],
         ],
       ),
@@ -532,8 +534,10 @@ class _VideoChapterPanelState extends State<VideoChapterPanel> {
                       Text(
                         '${_formatChapterTime(chapter.start)} - '
                         '${_formatChapterTime(chapter.end)}',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
+                        style: v7TabularFiguresStyle(
+                          Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ],

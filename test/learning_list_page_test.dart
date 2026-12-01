@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:focubili/core/theme/app_theme.dart';
+import 'package:focubili/core/theme/v7_palette.dart';
+import 'package:focubili/core/widgets/v7_surface.dart';
 import 'package:focubili/features/focus/focus_timer_controller.dart';
 import 'package:focubili/features/focus/focus_timer_scope.dart';
 import 'package:focubili/features/home/home_page.dart';
@@ -460,53 +462,92 @@ void main() {
     expect(summaryRect.top, lessThan(600));
   });
 
-  /// 验证浅色和深色首页动作按钮都使用应用主题主色，右上角只绘制图标。
+  /// 验证首页主按钮的渐变跟随强调色，搜索和头像使用对应的陶瓷表面。
   testWidgets('首页动作按钮跟随主题色', (WidgetTester tester) async {
     final LearningListService service = await _learningListService();
+    await service.addVideo(_learningVideo());
     final FocusTimerController focusController = FocusTimerController(
       tickInterval: const Duration(days: 1),
     );
     addTearDown(focusController.dispose);
     await focusController.initialize();
 
-    for (final ThemeData theme in <ThemeData>[
-      AppTheme.light(),
-      AppTheme.dark(),
-    ]) {
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: theme,
-          home: FocusTimerScope(
-            controller: focusController,
-            child: HomePage(
-              onSearchRequested: () {},
-              onProfileRequested: () {},
-              learningListService: service,
+    for (final brightness in Brightness.values) {
+      final fills = <Color>{};
+      for (final seed in [const Color(0xFF1677FF), AppTheme.nationalDayRed]) {
+        final theme = brightness == Brightness.light
+            ? AppTheme.light(seedColor: seed)
+            : AppTheme.dark(seedColor: seed);
+        final tokens = theme.extension<V7ThemeTokens>()!;
+        const enabled = <WidgetState>{};
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: FocusTimerScope(
+              controller: focusController,
+              child: HomePage(
+                onSearchRequested: () {},
+                onProfileRequested: () {},
+                learningListService: service,
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      final FilledButton searchButton = tester.widget<FilledButton>(
-        find.byKey(const Key('home-start-search')),
-      );
-      final IconButton profileButton = tester.widget<IconButton>(
-        find.byKey(const Key('home-profile-button')),
-      );
-      expect(
-        searchButton.style?.backgroundColor?.resolve(<WidgetState>{}),
-        theme.colorScheme.primary,
-      );
-      expect(
-        profileButton.style?.backgroundColor?.resolve(<WidgetState>{}),
-        theme.colorScheme.primary,
-      );
-      expect(profileButton.icon, isA<Icon>());
+        final FilledButton searchButton = tester.widget<FilledButton>(
+          find.byKey(const Key('home-start-search')),
+        );
+        final IconButton profileButton = tester.widget<IconButton>(
+          find.byKey(const Key('home-profile-button')),
+        );
+        expect(
+          searchButton.style?.backgroundColor?.resolve(enabled),
+          tokens.surface,
+        );
+        expect(
+          searchButton.style?.foregroundColor?.resolve(enabled),
+          tokens.text,
+        );
+        expect(
+          profileButton.style?.backgroundColor?.resolve(enabled),
+          tokens.surface,
+        );
+        expect(
+          profileButton.style?.foregroundColor?.resolve(enabled),
+          tokens.textSecondary,
+        );
+        expect(profileButton.icon, isA<Icon>());
+
+        final continueLearning = find.byKey(
+          const Key('home-continue-learning'),
+        );
+        expect(tester.widget(continueLearning), isA<V7PrimaryButton>());
+        final buttonFinder = find.descendant(
+          of: continueLearning,
+          matching: find.byType(FilledButton),
+        );
+        final button = tester.widget<FilledButton>(buttonFinder);
+        final fill = button.style!.backgroundColor!.resolve(enabled)!;
+        expect(fill, tokens.buttonFill);
+        expect(
+          button.style!.foregroundColor!.resolve(enabled),
+          tokens.onAccent,
+        );
+        final ink = tester.widget<Ink>(
+          find.descendant(of: buttonFinder, matching: find.byType(Ink)),
+        );
+        expect((ink.decoration! as BoxDecoration).gradient!.colors, [
+          tokens.buttonFillTop,
+          tokens.buttonFill,
+        ]);
+        fills.add(fill);
+      }
+      expect(fills, hasLength(2));
     }
   });
 
-  /// 验证点击个人入口时只播放首页到“我的”的直接动画，不短暂展示搜索页。
+  /// 验证从手机首页打开导航再进入“我的”时，切换途中没有搜索页。
   testWidgets('首页进入我的不会经过搜索页', (WidgetTester tester) async {
     final FocusTimerController focusController = FocusTimerController(
       tickInterval: const Duration(days: 1),
@@ -524,12 +565,23 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('home-profile-button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('mobile-nav-drawer')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('profile-back-button')), findsNothing);
+    expect(find.byKey(const Key('search-back-button')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('mobile-nav-item-profile')));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
 
     expect(find.byKey(const Key('profile-back-button')), findsOneWidget);
     expect(find.byKey(const Key('search-back-button')), findsNothing);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('profile-back-button')), findsOneWidget);
+    expect(find.byKey(const Key('search-back-button')), findsNothing);
   });
 
   /// 验证有效账号的头像地址会替换首页右上角的默认人物图标。

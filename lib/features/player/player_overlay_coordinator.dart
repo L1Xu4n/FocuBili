@@ -1049,7 +1049,6 @@ mixin _PlayerOverlayCoordinator
               required Key sliderKey,
               required String label,
               required String valueLabel,
-              required String rangeLabel,
               required double value,
               required double min,
               required double max,
@@ -1059,7 +1058,7 @@ mixin _PlayerOverlayCoordinator
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text('$label：$valueLabel（范围：$rangeLabel）'),
+                  Text('$label：$valueLabel'),
                   Slider(
                     key: sliderKey,
                     value: value,
@@ -1134,7 +1133,7 @@ mixin _PlayerOverlayCoordinator
                         key: const Key('danmaku-merge-repeated'),
                         contentPadding: EdgeInsets.zero,
                         title: const Text('合并同时出现的相同弹幕'),
-                        subtitle: const Text('减少刷屏和文字排版开销，并显示合并数量'),
+                        subtitle: const Text('减少刷屏并显示合并数量'),
                         value: value.mergeRepeated,
                         onChanged: (bool enabled) =>
                             update(value.copyWith(mergeRepeated: enabled)),
@@ -1143,7 +1142,6 @@ mixin _PlayerOverlayCoordinator
                         sliderKey: const Key('danmaku-opacity-slider'),
                         label: '透明度',
                         valueLabel: '${(value.opacity * 100).round()}%',
-                        rangeLabel: '20%–100%',
                         value: value.opacity,
                         min: DanmakuPreferences.minOpacity,
                         max: DanmakuPreferences.maxOpacity,
@@ -1155,7 +1153,6 @@ mixin _PlayerOverlayCoordinator
                         sliderKey: const Key('danmaku-display-area-slider'),
                         label: '显示区域',
                         valueLabel: '顶部 ${(value.displayArea * 100).round()}%',
-                        rangeLabel: '25%–100%',
                         value: value.displayArea,
                         min: DanmakuPreferences.minDisplayArea,
                         max: DanmakuPreferences.maxDisplayArea,
@@ -1166,8 +1163,7 @@ mixin _PlayerOverlayCoordinator
                       sliderRow(
                         sliderKey: const Key('danmaku-font-size-slider'),
                         label: '字号',
-                        valueLabel: '${value.fontSize.round()} 逻辑像素',
-                        rangeLabel: '10–30 逻辑像素',
+                        valueLabel: '${value.fontSize.round()}',
                         value: value.fontSize,
                         min: DanmakuPreferences.minFontSize,
                         max: DanmakuPreferences.maxFontSize,
@@ -1179,7 +1175,6 @@ mixin _PlayerOverlayCoordinator
                         sliderKey: const Key('danmaku-lane-count-slider'),
                         label: '轨道数量',
                         valueLabel: '${value.laneCount} 条',
-                        rangeLabel: '1–24 条',
                         value: value.laneCount.toDouble(),
                         min: DanmakuPreferences.minLaneCount.toDouble(),
                         max: DanmakuPreferences.maxLaneCount.toDouble(),
@@ -1191,8 +1186,7 @@ mixin _PlayerOverlayCoordinator
                         sliderKey: const Key('danmaku-scroll-duration-slider'),
                         label: '滚动时长',
                         valueLabel:
-                            '${value.scrollDurationSeconds.round()} 秒/穿屏（越小越快）',
-                        rangeLabel: '3–20 秒/穿屏',
+                            '${value.scrollDurationSeconds.round()} 秒/穿屏',
                         value: value.scrollDurationSeconds,
                         min: DanmakuPreferences.minScrollDurationSeconds,
                         max: DanmakuPreferences.maxScrollDurationSeconds,
@@ -1206,7 +1200,6 @@ mixin _PlayerOverlayCoordinator
                         valueLabel: value.strokeWidth == 0
                             ? '关闭'
                             : value.strokeWidth.toStringAsFixed(1),
-                        rangeLabel: '0–3',
                         value: value.strokeWidth,
                         min: DanmakuPreferences.minStrokeWidth,
                         max: DanmakuPreferences.maxStrokeWidth,
@@ -1220,7 +1213,7 @@ mixin _PlayerOverlayCoordinator
                         initialValue: value.blockedKeywords.join('，'),
                         decoration: const InputDecoration(
                           labelText: '屏蔽关键词',
-                          helperText: '用逗号或换行分隔；忽略大小写、首尾空格和重复项',
+                          helperText: '用逗号或换行分隔',
                         ),
                         keyboardType: TextInputType.multiline,
                         minLines: 1,

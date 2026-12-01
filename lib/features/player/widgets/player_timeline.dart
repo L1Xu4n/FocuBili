@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../core/theme/v7_palette.dart';
 import '../../../models/video_note.dart';
 import '../../../models/ab_repeat_range.dart';
 import '../../../models/playback_buffer_range.dart';
@@ -21,25 +22,30 @@ class PlayerTimelineGeometry {
   static Rect trackRect(
     Size size, {
     Offset offset = Offset.zero,
-    double thickness = 1.2,
+    double thickness = 2.5,
+    double inset = trackInset,
   }) => Rect.fromLTWH(
-    offset.dx + trackInset,
+    offset.dx + inset,
     offset.dy + (size.height - thickness) / 2,
-    math.max(0, size.width - trackInset * 2),
+    math.max(0, size.width - inset * 2),
     thickness,
   );
 }
 
 /// A/B labels and the selected span use exactly the Slider track coordinates.
 class PlayerAbRepeatMarkers extends StatelessWidget {
+  /// Matches the expanded or full-width collapsed timeline.
   const PlayerAbRepeatMarkers({
     super.key,
     required this.range,
     required this.duration,
+    this.trackInset = PlayerTimelineGeometry.trackInset,
   });
   final AbRepeatRange range;
   final Duration duration;
+  final double trackInset;
 
+  /// Highlights the repeat range while keeping the existing label hit area.
   @override
   Widget build(BuildContext context) => Semantics(
     label:
@@ -51,6 +57,7 @@ class PlayerAbRepeatMarkers extends StatelessWidget {
         builder: (context, constraints) {
           final track = PlayerTimelineGeometry.trackRect(
             Size(constraints.maxWidth, 24),
+            inset: trackInset,
           );
           final total = math.max(1, duration.inMilliseconds);
           final left =
@@ -67,7 +74,12 @@ class PlayerAbRepeatMarkers extends StatelessWidget {
                 width: math.max(1, right - left),
                 top: 9,
                 height: 7,
-                child: const ColoredBox(color: Color(0x9948C9B0)),
+                child: const DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: Color(0xB3F2A93B),
+                    shape: StadiumBorder(),
+                  ),
+                ),
               ),
               for (final point in [('A', left), ('B', right)])
                 Positioned(
@@ -80,7 +92,7 @@ class PlayerAbRepeatMarkers extends StatelessWidget {
                     point.$1,
                     key: Key('ab-repeat-marker-${point.$1}'),
                     style: const TextStyle(
-                      color: Colors.white,
+                      color: Color(0xFFFFD58A),
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
                       shadows: [Shadow(color: Colors.black, blurRadius: 3)],
@@ -106,6 +118,7 @@ class PlayerTimelineTrackShape extends RoundedRectSliderTrackShape {
   final List<PlaybackBufferRange> bufferedRanges;
   final Duration duration;
 
+  /// Draws disjoint buffer ranges over the inactive portion of the slider.
   @override
   void paint(
     PaintingContext context,
@@ -176,7 +189,7 @@ class PlayerTimelineTrackShape extends RoundedRectSliderTrackShape {
   }) => PlayerTimelineGeometry.trackRect(
     parentBox.size,
     offset: offset,
-    thickness: sliderTheme.trackHeight ?? 1.2,
+    thickness: sliderTheme.trackHeight ?? 2.5,
   );
 }
 
@@ -313,6 +326,7 @@ class PlayerNoteFlags extends StatelessWidget {
     required this.cid,
     required this.duration,
     required this.onOpen,
+    this.trackInset = PlayerTimelineGeometry.trackInset,
   });
 
   final List<VideoNote> notes;
@@ -320,6 +334,7 @@ class PlayerNoteFlags extends StatelessWidget {
   final int cid;
   final Duration duration;
   final ValueChanged<List<VideoNote>> onOpen;
+  final double trackInset;
 
   /// 将旗标绘制在轨道对应位置，并把相邻重叠命中范围合并为可关闭的选择列表入口。
   @override
@@ -332,16 +347,17 @@ class PlayerNoteFlags extends StatelessWidget {
     );
     if (groups.isEmpty) return const SizedBox.shrink();
     // 提高主题色的亮度以适配黑色视频，并用轻微暗边缘区分明亮画面。
-    final flagColor = HSLColor.fromColor(
-      Theme.of(context).colorScheme.primary,
-    ).withLightness(0.78).toColor();
+    final flagColor = V7ThemeTokens.of(context).coralNote;
     return SizedBox(
       key: const Key('player-note-flags'),
       height: 28,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
-          final track = PlayerTimelineGeometry.trackRect(Size(width, 28));
+          final track = PlayerTimelineGeometry.trackRect(
+            Size(width, 28),
+            inset: trackInset,
+          );
           final positions = [
             for (final group in groups)
               track.left +
@@ -364,7 +380,10 @@ class PlayerNoteFlags extends StatelessWidget {
             children: [
               for (var index = 0; index < groups.length; index++)
                 Positioned(
-                  left: positions[index] - 7,
+                  left: (positions[index] - 7).clamp(
+                    0.0,
+                    math.max(0.0, width - 14),
+                  ),
                   bottom: 0,
                   child: IgnorePointer(
                     child: Icon(

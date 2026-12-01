@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:focubili/features/profile/double_tap_regions_page.dart';
 import 'package:focubili/features/profile/fullscreen_settings_preview.dart';
+import 'package:focubili/features/profile/personalization_settings_page.dart';
 import 'package:focubili/features/profile/player_control_size_page.dart';
 import 'package:focubili/models/playback_preferences.dart';
 import 'package:focubili/platform/app_platform.dart';
@@ -77,6 +78,45 @@ void main() {
     AppLayoutPreferencesService.activeMode = AppLayoutMode.adaptive;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+
+  /// Checks the three-zone settings diagram and the dark full-screen editor.
+  testWidgets('双击触发区使用已保存比例和深色全屏预览', (tester) async {
+    _view(tester, const Size(844, 390));
+    const service = PlaybackPreferencesService();
+    const regions = DoubleTapRegions(leftWidth: 0.2, rightWidth: 0.4);
+    await service.saveDoubleTapRegions(regions);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: PersonalizationSettingsPage(
+          appPlatform: AppPlatform.ios,
+          preferencesService: service,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-playback-focus-settings')));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const Key('double-tap-regions-preference'));
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('左 20%'), findsOneWidget);
+    expect(find.text('中 40%'), findsOneWidget);
+    expect(find.text('右 40%'), findsOneWidget);
+    final diagram = find.byKey(const Key('double-tap-zones-preview'));
+    await tester.tap(diagram);
+    await tester.pumpAndSettle();
+    final editor = find.byType(DoubleTapRegionsPage);
+    expect(Theme.of(tester.element(editor)).brightness, Brightness.dark);
+    expect(find.byKey(const Key('rewind-trigger-zone')), findsOneWidget);
+    expect(find.byKey(const Key('forward-trigger-zone')), findsOneWidget);
+    expect(_orientations(systemCalls), [_landscape]);
+
+    Navigator.of(tester.element(editor)).pop();
+    await tester.pumpAndSettle();
+    expect(editor, findsNothing);
+    expect(_orientations(systemCalls), [_landscape, _portrait]);
+    expect(tester.takeException(), isNull);
   });
 
   for (final platform in [AppPlatform.android, AppPlatform.ios]) {

@@ -164,7 +164,7 @@ class _HttpUserAgentSettingsPageState extends State<HttpUserAgentSettingsPage> {
                 ),
               ),
               const SizedBox(height: 8),
-              const Text('单行 ASCII，只保存在本机。仅在后续符合条件的请求中生效。'),
+              const Text('仅限单行 ASCII，保存后对后续请求生效。'),
               if (_storageMessage case final message?) ...[
                 const SizedBox(height: 12),
                 Semantics(
@@ -198,18 +198,9 @@ class _HttpUserAgentSettingsPageState extends State<HttpUserAgentSettingsPage> {
               const Divider(height: 40),
               Text('作用范围', style: theme.textTheme.titleMedium),
               const SizedBox(height: 8),
-              const Text('公开的视频详情、标签、视频与 UP 主搜索及搜索建议。'),
+              const Text('用于公开视频详情、标签、搜索及普通投稿 720P 及以下播放信息请求。'),
               const SizedBox(height: 8),
-              const Text(
-                'Android、Windows、macOS 和 Linux：仅用于明确普通投稿的 '
-                '360P、480P、720P 播放信息请求。Android 下次打开视频或主动切换画质时读取。'
-                '其他档位或权限不明确的内容使用默认值。',
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '不影响登录、鉴权、媒体传输、课程、付费或受保护内容。'
-                '请求被拒绝时不会切换标识重试。',
-              ),
+              const Text('不影响登录、鉴权、课程、付费或受保护内容。'),
             ],
           ),
         ),

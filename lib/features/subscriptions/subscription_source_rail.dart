@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/subscription.dart';
 import '../../services/bilibili_image_url_policy.dart';
 import '../../services/cache_lifecycle.dart';
@@ -19,12 +21,14 @@ class SubscriptionSourceRail extends StatefulWidget {
     required this.selected,
     required this.onSelect,
     required this.actionsReady,
+    this.vertical = false,
     this.canConfirm,
   });
   final List<SubscriptionSource> sources;
   final List<SubscriptionFeedItem> visibleFeed, retainedFeed;
   final String? selected;
   final bool actionsReady;
+  final bool vertical;
   final bool Function(SubscriptionSource, Set<String>)? canConfirm;
   final ValueChanged<String?> onSelect;
   @override
@@ -116,19 +120,28 @@ class _SubscriptionSourceRailState extends State<SubscriptionSourceRail> {
     }
   }
 
+  /// Derives source order, new-update indicators and unread counts from the visible feed.
   @override
   Widget build(BuildContext context) {
     final events = <String, Set<String>>{};
     final latest = <String, DateTime>{};
+    final unread = <String, int>{};
+    var unreadTotal = 0;
     for (final item in widget.visibleFeed) {
+      final isUnread = item.readAt == null;
+      if (isUnread) unreadTotal++;
       for (final key in item.sources.keys) {
         (events[key] ??= {}).add(SubscriptionSourceVisits.event(item));
+        if (isUnread) {
+          unread.update(key, (count) => count + 1, ifAbsent: () => 1);
+        }
         if (latest[key] == null || latest[key]!.isBefore(item.discoveredAt)) {
           latest[key] = item.discoveredAt;
         }
       }
     }
     final sources = widget.sources;
+    // Only source visits determine the dot. Reading a video is a separate action.
     bool fresh(SubscriptionSource source) {
       if (_visits == null || !widget.actionsReady) return false;
       final seen = _visits![SubscriptionSourceVisits.identity(source)];
@@ -164,12 +177,13 @@ class _SubscriptionSourceRailState extends State<SubscriptionSourceRail> {
       ),
       child: ListView(
         key: const Key('subscription-source-filters'),
-        scrollDirection: Axis.horizontal,
+        scrollDirection: widget.vertical ? Axis.vertical : Axis.horizontal,
         children: [
           _SourceChip(
             label: '全部来源',
             selected: widget.selected == null,
             fresh: false,
+            unreadCount: widget.vertical ? unreadTotal : null,
             icon: const Icon(Icons.layers_outlined, size: 19),
             onTap: () => widget.onSelect(null),
           ),
@@ -179,6 +193,7 @@ class _SubscriptionSourceRailState extends State<SubscriptionSourceRail> {
               label: source.name,
               selected: source.key == widget.selected,
               fresh: fresh(source),
+              unreadCount: widget.vertical ? unread[source.key] ?? 0 : null,
               icon: _Avatar(source: source),
               onTap: () => unawaited(_choose(source, events[source.key] ?? {})),
             ),
@@ -189,19 +204,33 @@ class _SubscriptionSourceRailState extends State<SubscriptionSourceRail> {
 }
 
 class _Avatar extends StatelessWidget {
+  /// Displays the source image in a circular slot when available.
   const _Avatar({required this.source});
   final SubscriptionSource source;
+
+  /// Falls back to the source's first character while loading or on error.
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme;
+    final tokens = V7ThemeTokens.of(context);
     final fallback = ColoredBox(
-      color: color.secondaryContainer,
-      child: Icon(
-        source.kind == SubscriptionKind.creator
-            ? Icons.person_outline
-            : Icons.video_library_outlined,
-        size: 16,
-        color: color.onSecondaryContainer,
+      color: tokens.surfaceHover,
+      child: Center(
+        child: source.name.trim().isEmpty
+            ? Icon(Icons.person_outline, size: 14, color: tokens.textSecondary)
+            : Padding(
+                padding: const EdgeInsets.all(3),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    source.name.trim().characters.first,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
       ),
     );
     return ExcludeSemantics(
@@ -227,6 +256,7 @@ class _Avatar extends StatelessWidget {
 }
 
 class _SourceChip extends StatefulWidget {
+  /// Supports the horizontal filter chip and the full-width desktop row.
   const _SourceChip({
     super.key,
     required this.label,
@@ -234,10 +264,12 @@ class _SourceChip extends StatefulWidget {
     required this.fresh,
     required this.icon,
     required this.onTap,
+    this.unreadCount,
   });
   final String label;
   final bool selected, fresh;
   final Widget icon;
+  final int? unreadCount;
   final VoidCallback onTap;
   @override
   State<_SourceChip> createState() => _SourceChipState();
@@ -301,19 +333,29 @@ class _SourceChipState extends State<_SourceChip>
     super.dispose();
   }
 
+  /// Styles source selection and keeps the full name available to screen readers.
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final tokens = V7ThemeTokens.of(context);
+    final count = widget.unreadCount;
+    final vertical = count != null;
     final radius = BorderRadius.circular(11);
+    final foreground = widget.selected
+        ? tokens.accentText
+        : tokens.textSecondary;
     final content = Row(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisSize: vertical ? MainAxisSize.max : MainAxisSize.min,
       children: [
         widget.icon,
         const SizedBox(width: 7),
         Flexible(
+          fit: vertical ? FlexFit.tight : FlexFit.loose,
           child: Text(
             widget.label,
-            style: Theme.of(context).textTheme.labelLarge,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: foreground,
+              fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+            ),
             overflow: TextOverflow.ellipsis,
             maxLines: 1,
           ),
@@ -323,8 +365,17 @@ class _SourceChipState extends State<_SourceChip>
           Icon(
             Icons.circle,
             size: 7,
-            color: colors.primary,
+            color: tokens.coralNote,
             key: const Key('source-new-dot'),
+          ),
+        ],
+        if (vertical) ...[
+          const SizedBox(width: 8),
+          Text(
+            '$count',
+            style: v7TabularFiguresStyle(
+              Theme.of(context).textTheme.labelSmall,
+            ).copyWith(color: foreground),
           ),
         ],
       ],
@@ -335,9 +386,12 @@ class _SourceChipState extends State<_SourceChip>
       selected: widget.selected,
       onTap: widget.onTap,
       label: '${widget.label}${widget.fresh ? '，有新更新' : ''}',
+      value: vertical ? '$count 条未读' : null,
       child: ExcludeSemantics(
         child: Padding(
-          padding: const EdgeInsets.only(right: 8),
+          padding: vertical
+              ? const EdgeInsets.only(bottom: 4)
+              : const EdgeInsets.only(right: 8),
           child: InkWell(
             onTap: widget.onTap,
             borderRadius: radius,
@@ -351,7 +405,10 @@ class _SourceChipState extends State<_SourceChip>
                       .toDouble();
                   return Container(
                     constraints: BoxConstraints(
-                      maxWidth: MediaQuery.sizeOf(context).width * .72,
+                      minHeight: vertical ? 44 : 0,
+                      maxWidth: vertical
+                          ? double.infinity
+                          : MediaQuery.sizeOf(context).width * .72,
                     ),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 11,
@@ -360,19 +417,14 @@ class _SourceChipState extends State<_SourceChip>
                     decoration: BoxDecoration(
                       borderRadius: radius,
                       color: widget.selected
-                          ? colors.secondaryContainer
-                          : colors.surface,
-                      border: Border.all(
-                        color: widget.fresh
-                            ? colors.primary.withValues(alpha: .55 + k * .4)
-                            : widget.selected
-                            ? colors.secondaryContainer
-                            : colors.outlineVariant,
-                      ),
+                          ? tokens.accentSoft
+                          : vertical
+                          ? Colors.transparent
+                          : tokens.surface,
                       boxShadow: widget.fresh && _running
                           ? [
                               BoxShadow(
-                                color: colors.primary.withValues(
+                                color: tokens.accent.withValues(
                                   alpha: .08 + k * .17,
                                 ),
                                 blurRadius: 2 + 4 * k,

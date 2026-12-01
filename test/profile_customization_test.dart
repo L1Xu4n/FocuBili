@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:focubili/core/widgets/settings_icon_slot.dart';
+import 'package:focubili/core/widgets/v7_surface.dart';
 import 'package:focubili/features/profile/profile_page.dart';
 import 'package:focubili/features/profile/personalization_settings_page.dart';
 import 'package:focubili/platform/app_platform.dart';
@@ -73,9 +75,9 @@ void main() {
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
   const codecCopy = {
-    AppPlatform.android: ('硬解省流', '仅在设备确认支持硬解时优先选用'),
-    AppPlatform.windows: ('优先省流（HEVC / AV1）', '解码失败时自动回退 AVC。部分设备可能使用软解'),
-    AppPlatform.macos: ('优先省流（HEVC / AV1）', '解码失败时自动回退 AVC。部分设备可能使用软解'),
+    AppPlatform.android: ('硬解省流', '设备支持硬解时优先选用'),
+    AppPlatform.windows: ('优先省流', '解码失败自动回退 AVC，部分设备可能增加功耗'),
+    AppPlatform.macos: ('优先省流', '解码失败自动回退 AVC，部分设备可能增加功耗'),
   };
   for (final MapEntry(key: platform, value: (label, description))
       in codecCopy.entries) {
@@ -253,6 +255,18 @@ void main() {
     );
     expect(history.width, 288);
     expect(offline.top, greaterThan(history.bottom));
+    expect(
+      tester.widget(find.byKey(const Key('profile-account-card'))),
+      isA<V7CeramicCard>(),
+    );
+    final historyRow = find.descendant(
+      of: find.byKey(const ValueKey('dashboard-card-watch-history')),
+      matching: find.byType(ListTile),
+    );
+    expect(
+      tester.widget<ListTile>(historyRow).leading,
+      isA<SettingsIconSlot>(),
+    );
     await tester.ensureVisible(
       find.byKey(const ValueKey('dashboard-card-settings')),
     );

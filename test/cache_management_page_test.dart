@@ -89,8 +89,8 @@ void main() {
     expect(find.text('64.0 MB / 512.0 MB'), findsOneWidget);
     expect(find.textContaining('不是离线下载'), findsOneWidget);
     expect(find.text('清空已缓存视频'), findsOneWidget);
-    expect(find.textContaining('计量/低数据模式约 15 秒'), findsOneWidget);
-    expect(find.textContaining('暂不支持自动识别系统计费网络'), findsNothing);
+    expect(find.textContaining('计费网络约 15 秒'), findsOneWidget);
+    expect(find.textContaining('暂不支持自动识别计费网络'), findsNothing);
   });
 
   /// 验证用户切换容量后页面使用服务返回的最新配置。
@@ -184,18 +184,12 @@ void main() {
       expect(find.textContaining('下次打开播放器时生效'), findsOneWidget);
       expect(find.textContaining('不是离线下载'), findsOneWidget);
       if (platform == AppPlatform.macos) {
-        expect(
-          find.textContaining('计量网络或低数据模式下自动切换为有界内存缓冲（15 秒预读'),
-          findsOneWidget,
-        );
-        expect(find.textContaining('暂不支持自动识别系统计费网络'), findsNothing);
+        expect(find.textContaining('计费网络下自动改用低占用内存缓冲'), findsOneWidget);
+        expect(find.textContaining('暂不支持自动识别计费网络'), findsNothing);
       } else {
-        expect(
-          find.textContaining('暂不支持自动识别系统计费网络，播放将使用默认预读策略'),
-          findsOneWidget,
-        );
-        expect(find.textContaining('「个性化设置」中手动调整画质或编码偏好'), findsOneWidget);
-        expect(find.textContaining('未计量网络'), findsNothing);
+        expect(find.textContaining('暂不支持自动识别计费网络，将使用默认预读策略'), findsOneWidget);
+        expect(find.textContaining('「个性化设置」中调整画质或编码'), findsOneWidget);
+        expect(find.textContaining('计费网络下自动改用'), findsNothing);
         expect(find.textContaining('15 秒'), findsNothing);
       }
     });

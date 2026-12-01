@@ -353,7 +353,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.enabled, true);
       expect(permission.requests, 0);
-      await tester.tap(find.widgetWithText(SwitchListTile, '系统通知（默认关闭）'));
+      await tester.tap(find.widgetWithText(SwitchListTile, '系统通知'));
       await tester.pumpAndSettle();
       expect(permission.requests, 1);
       expect(s.notificationsEnabled, false);
@@ -545,7 +545,7 @@ void main() {
       expect(tile().value, isFalse);
       if (platform == AppPlatform.android) {
         expect(tile().onChanged, isNotNull);
-        expect(find.textContaining('后台任务仅在确认非计费网络'), findsOneWidget);
+        expect(find.textContaining('仅在非计费网络下后台检查更新'), findsOneWidget);
         await tester.tap(target);
       } else {
         expect(tile().onChanged, isNull);
@@ -664,7 +664,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('添加 UP 主或 UGC 合集'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('mid 是 UP 主空间网址中的数字'), findsOneWidget);
+      expect(find.textContaining('输入 UP 主空间链接或数字 mid'), findsOneWidget);
       await tester.enterText(
         find.byType(TextField).first,
         'space.bilibili.com/42',
@@ -747,7 +747,7 @@ void main() {
       expect(s.notificationsEnabled, isFalse);
       expect(permission.requests, 0);
       expect(find.text('让每小时检查更可靠'), findsOneWidget);
-      expect(find.textContaining('多任务界面加锁'), findsOneWidget);
+      expect(find.textContaining('省电设为“无限制”并开启后台自启动'), findsOneWidget);
       await tester.tap(find.text('知道了'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('subscription-background-switch')));

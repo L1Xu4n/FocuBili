@@ -120,7 +120,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.requested, [1, 2, 3, 4, 5, 6]);
       expect(find.text('编程入门'), findsOneWidget);
-      expect(find.textContaining('已过滤 80 条可能与学习无关'), findsOneWidget);
+      expect(find.textContaining('已过滤 80 条娱乐内容'), findsOneWidget);
       expect(find.text('已经到底了'), findsOneWidget);
     },
   );

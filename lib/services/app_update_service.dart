@@ -28,6 +28,9 @@ class AppUpdateResult {
     this.downloadUrl,
     this.downloadActionLabel = '查看 Release',
     this.releaseHighlights = const <String>[],
+    this.availableStableVersion,
+    this.availableStableReleaseUrl,
+    this.availableStableHighlights = const <String>[],
     this.message,
   });
 
@@ -41,6 +44,9 @@ class AppUpdateResult {
       downloadUrl = null,
       downloadActionLabel = '查看 Release',
       releaseHighlights = const <String>[],
+      availableStableVersion = null,
+      availableStableReleaseUrl = null,
+      availableStableHighlights = const <String>[],
       message = null;
 
   final AppUpdateStatus status;
@@ -55,10 +61,23 @@ class AppUpdateResult {
 
   /// 保存 Release 正文中专门提供给 App 展示的全部简短更新内容。
   final List<String> releaseHighlights;
+
+  /// 预览版检测到不低于自身主版本号的新正式版时记录该正式版本号。
+  final String? availableStableVersion;
+
+  /// 新正式版对应的安全 GitHub Release 页面地址。
+  final Uri? availableStableReleaseUrl;
+
+  /// 新正式版 Release 摘要条目。
+  final List<String> availableStableHighlights;
   final String? message;
 
   /// 指示此次检查是否发现更新，独立于用户是否忽略红点。
   bool get updateAvailable => status == AppUpdateStatus.available;
+
+  /// 指示预览版是否已检测到不低于自身版本号的新正式版。
+  bool get hasNewStableRelease =>
+      availableStableVersion != null && availableStableVersion!.isNotEmpty;
 }
 
 /// 提供安装包版本，测试可以用内存实现替代平台插件。
@@ -200,9 +219,15 @@ class AppUpdateService {
   final String _releaseChannel;
 
   /// Resolves the effective channel from the build and installed package.
+  bool isPreviewBuild(
+    String currentVersion,
+    AppUpdateInstallation? installation,
+  ) => _usesBeta(currentVersion, installation);
+
+  /// Resolves the effective channel from the build and installed package.
   bool _usesBeta(String currentVersion, AppUpdateInstallation? installation) =>
       _releaseChannel == 'beta' ||
-      isBetaVersion(currentVersion) ||
+      isPreviewVersion(currentVersion) ||
       (_targetPlatform == AppUpdateTargetPlatform.android &&
           installation?.packageName == 'com.focubili.app.preview');
 
@@ -213,21 +238,13 @@ class AppUpdateService {
   }) async {
     try {
       final beta = _usesBeta(currentVersion, installation);
-      final Map<String, Object?>? release = beta
-          ? await _loadBetaRelease(currentVersion)
-          : _releaseLoader == null
+      if (beta) {
+        return await _checkPreviewRelease(currentVersion, installation);
+      }
+      final Map<String, Object?> release = _releaseLoader == null
           ? await _loadLatestRelease()
           : await _releaseLoader();
-      if (release == null) {
-        return AppUpdateResult(
-          status: AppUpdateStatus.upToDate,
-          currentVersion: currentVersion,
-          releaseUrl: releasesUri,
-          message: '近期发布中未发现更高的测试版（最多检查 90 条发布）。',
-        );
-      }
-      if (release['draft'] == true ||
-          (!beta && release['prerelease'] == true)) {
+      if (release['draft'] == true || release['prerelease'] == true) {
         throw const FormatException('Unexpected release channel');
       }
       final String latestVersion = _readVersion(
@@ -236,19 +253,17 @@ class AppUpdateService {
       if (latestVersion.isEmpty) {
         throw const FormatException('Release 没有可识别的版本号。');
       }
-      if (!beta && latestVersion.contains('-')) {
+      if (latestVersion.contains('-')) {
         throw const FormatException('Unexpected stable release version');
       }
       final tag = release['tag_name']?.toString() ?? '';
       final Uri releaseUrl = _safeReleasePage(release['html_url'], tag);
       final bool available = compareVersions(latestVersion, currentVersion) > 0;
-      final Uri? downloadUrl = beta
-          ? await _selectBetaDownload(release, installation)
-          : _selectDownloadAsset(
-              release['assets'],
-              tag: tag,
-              androidPackage: installation?.packageName,
-            );
+      final Uri? downloadUrl = _selectDownloadAsset(
+        release['assets'],
+        tag: tag,
+        androidPackage: installation?.packageName,
+      );
       final List<String> releaseHighlights = _readReleaseHighlights(
         release['body'],
       );
@@ -261,20 +276,14 @@ class AppUpdateService {
         updateIdentity: jsonEncode([
           'L1Xu4n/FocuBili',
           _targetPlatform.name,
-          release['prerelease'] == true || latestVersion.contains('-')
-              ? 'prerelease'
-              : 'stable',
+          'stable',
           latestVersion,
         ]),
         releaseUrl: releaseUrl,
         downloadUrl: downloadUrl,
         downloadActionLabel: _downloadActionLabel(downloadUrl),
         releaseHighlights: releaseHighlights,
-        message: beta
-            ? '近期发布中发现更高测试版 $latestVersion（最多检查 90 条发布）。'
-            : available
-            ? '发现新版本 $latestVersion'
-            : '当前已是最新版本',
+        message: available ? '发现新版本 $latestVersion' : '当前已是最新版本',
       );
     } catch (error) {
       return AppUpdateResult(
@@ -286,13 +295,117 @@ class AppUpdateService {
     }
   }
 
-  /// Checks every applicable page before publishing the best Beta.
-  Future<Map<String, Object?>?> _loadBetaRelease(String currentVersion) async {
+  /// 预览版专用更新检查：同时识别更高的预览版以及不低于当前主版本号的新正式版。
+  Future<AppUpdateResult> _checkPreviewRelease(
+    String currentVersion,
+    AppUpdateInstallation? installation,
+  ) async {
+    final ({Map<String, Object?>? beta, Map<String, Object?>? stable})
+    discovered = await _loadPreviewReleases(currentVersion);
+    final Map<String, Object?>? betaRelease = discovered.beta;
+    final Map<String, Object?>? stableRelease = discovered.stable;
+    if (betaRelease == null && stableRelease == null) {
+      return AppUpdateResult(
+        status: AppUpdateStatus.upToDate,
+        currentVersion: currentVersion,
+        releaseUrl: releasesUri,
+        message: '当前已是最新测试版。',
+      );
+    }
+
+    String? stableVersion;
+    Uri? stableUrl;
+    List<String> stableHighlights = const <String>[];
+    if (stableRelease != null) {
+      final stableTag = stableRelease['tag_name']?.toString() ?? '';
+      stableVersion = _readVersion(stableTag);
+      stableUrl = _safeReleasePage(stableRelease['html_url'], stableTag);
+      stableHighlights = _readReleaseHighlights(stableRelease['body']);
+    }
+
+    String? betaVersion;
+    if (betaRelease != null) {
+      betaVersion = _readVersion(
+        betaRelease['tag_name'] ?? betaRelease['name'],
+      );
+    }
+
+    final bool stableTakesPrecedence =
+        stableRelease != null &&
+        stableVersion != null &&
+        stableVersion.isNotEmpty &&
+        (betaRelease == null ||
+            betaVersion == null ||
+            betaVersion.isEmpty ||
+            compareVersions(stableVersion, betaVersion) > 0);
+
+    if (stableTakesPrecedence) {
+      return AppUpdateResult(
+        status: AppUpdateStatus.available,
+        currentVersion: currentVersion,
+        latestVersion: stableVersion,
+        updateIdentity: jsonEncode([
+          'L1Xu4n/FocuBili',
+          _targetPlatform.name,
+          'stable-graduation',
+          stableVersion,
+        ]),
+        releaseUrl: stableUrl ?? releasesUri,
+        downloadUrl: null,
+        downloadActionLabel: '查看 Release',
+        releaseHighlights: stableHighlights,
+        availableStableVersion: stableVersion,
+        availableStableReleaseUrl: stableUrl ?? releasesUri,
+        availableStableHighlights: stableHighlights,
+        message: '已发布新的正式版 $stableVersion，建议前往下载并切换。',
+      );
+    }
+
+    final Map<String, Object?> release = betaRelease!;
+    final String latestVersion = betaVersion ?? '';
+    if (latestVersion.isEmpty) {
+      throw const FormatException('Release 没有可识别的版本号。');
+    }
+    final tag = release['tag_name']?.toString() ?? '';
+    final Uri releaseUrl = _safeReleasePage(release['html_url'], tag);
+    final bool available = compareVersions(latestVersion, currentVersion) > 0;
+    final Uri? downloadUrl = await _selectBetaDownload(release, installation);
+    final List<String> releaseHighlights = _readReleaseHighlights(
+      release['body'],
+    );
+    return AppUpdateResult(
+      status: available ? AppUpdateStatus.available : AppUpdateStatus.upToDate,
+      currentVersion: currentVersion,
+      latestVersion: latestVersion,
+      updateIdentity: jsonEncode([
+        'L1Xu4n/FocuBili',
+        _targetPlatform.name,
+        'prerelease',
+        latestVersion,
+      ]),
+      releaseUrl: releaseUrl,
+      downloadUrl: downloadUrl,
+      downloadActionLabel: _downloadActionLabel(downloadUrl),
+      releaseHighlights: releaseHighlights,
+      availableStableVersion: stableVersion,
+      availableStableReleaseUrl: stableUrl,
+      availableStableHighlights: stableHighlights,
+      message: stableVersion != null
+          ? '发现更高测试版 $latestVersion，同时已发布正式版 $stableVersion。'
+          : '发现更高测试版 $latestVersion。',
+    );
+  }
+
+  /// Checks every applicable page before publishing the best Beta and any graduated Stable.
+  Future<({Map<String, Object?>? beta, Map<String, Object?>? stable})>
+  _loadPreviewReleases(String currentVersion) async {
     if (!validSemVer(currentVersion.replaceFirst(RegExp(r'^v'), ''))) {
       throw const FormatException('Invalid installed preview version');
     }
-    Map<String, Object?>? best;
-    String? bestVersion;
+    Map<String, Object?>? bestBeta;
+    String? bestBetaVersion;
+    Map<String, Object?>? bestStable;
+    String? bestStableVersion;
     for (var page = 1; page <= maximumBetaPages; page++) {
       final Object? raw = _releaseLoader != null
           ? [await _releaseLoader()]
@@ -310,26 +423,39 @@ class AppUpdateService {
       for (final entry in raw) {
         if (entry is! Map ||
             entry.keys.any((key) => key is! String) ||
-            entry['draft'] == true ||
-            entry['prerelease'] != true) {
+            entry['draft'] == true) {
           continue;
         }
         final tag = entry['tag_name'];
         if (tag is! String) continue;
         final version = tag.startsWith('v') ? tag.substring(1) : tag;
-        if (!validSemVer(version) ||
-            !version.split('+').first.contains('-') ||
-            compareVersions(version, currentVersion) <= 0 ||
-            (bestVersion != null &&
-                compareVersions(version, bestVersion) <= 0)) {
-          continue;
+        if (!validSemVer(version)) continue;
+        final bool hasPreRelease = version.split('+').first.contains('-');
+        if (entry['prerelease'] == true) {
+          if (!hasPreRelease ||
+              compareVersions(version, currentVersion) <= 0 ||
+              (bestBetaVersion != null &&
+                  compareVersions(version, bestBetaVersion) <= 0)) {
+            continue;
+          }
+          bestBeta = Map<String, Object?>.from(entry);
+          bestBetaVersion = version;
+        } else if (entry['prerelease'] == false ||
+            entry['prerelease'] == null) {
+          // 正式版规则：非草稿、非预发布、纯数字语义版本，且主版本号 >= 当前预览版。
+          if (hasPreRelease ||
+              compareBaseVersions(version, currentVersion) < 0 ||
+              (bestStableVersion != null &&
+                  compareVersions(version, bestStableVersion) <= 0)) {
+            continue;
+          }
+          bestStable = Map<String, Object?>.from(entry);
+          bestStableVersion = version;
         }
-        best = Map<String, Object?>.from(entry);
-        bestVersion = version;
       }
       if (_releaseLoader != null || raw.length < betaPageSize) break;
     }
-    return best;
+    return (beta: bestBeta, stable: bestStable);
   }
 
   Future<Uri?> _selectBetaDownload(
@@ -640,6 +766,39 @@ class AppUpdateService {
       ).preRelease?.toLowerCase().contains('beta') ??
       false);
 
+  /// 识别 beta / preview / debug 等预览版版本后缀。
+  static bool isPreviewVersion(String version) {
+    final String? pre = _ParsedVersion.parse(version).preRelease?.toLowerCase();
+    if (pre == null || pre.isEmpty) {
+      return false;
+    }
+    return pre.contains('beta') ||
+        pre.contains('preview') ||
+        pre.contains('debug');
+  }
+
+  /// 仅比较主数字版本段（忽略预发布后缀与构建号），用于判断正式版是否已 >= 预览版。
+  @visibleForTesting
+  static int compareBaseVersions(String left, String right) {
+    final _ParsedVersion leftVersion = _ParsedVersion.parse(left);
+    final _ParsedVersion rightVersion = _ParsedVersion.parse(right);
+    final int length = leftVersion.numbers.length > rightVersion.numbers.length
+        ? leftVersion.numbers.length
+        : rightVersion.numbers.length;
+    for (int index = 0; index < length; index += 1) {
+      final BigInt leftPart = index < leftVersion.numbers.length
+          ? leftVersion.numbers[index]
+          : BigInt.zero;
+      final BigInt rightPart = index < rightVersion.numbers.length
+          ? rightVersion.numbers[index]
+          : BigInt.zero;
+      if (leftPart != rightPart) {
+        return leftPart.compareTo(rightPart);
+      }
+    }
+    return 0;
+  }
+
   static bool validSemVer(String version) {
     final match = RegExp(
       r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$',
@@ -831,9 +990,25 @@ class _AppUpdateStartupCache {
       final saved = data['update'] as Map<String, dynamic>?;
       if (saved == null) return _AppUpdateStartupCache(retryAt, null);
       final latest = saved['latestVersion'] as String;
+      final String? rawStableVersion = saved['stableVersion'] as String?;
+      final String? stableVersion =
+          rawStableVersion != null &&
+              rawStableVersion.isNotEmpty &&
+              AppUpdateService._readVersion(rawStableVersion) ==
+                  rawStableVersion &&
+              AppUpdateService.compareBaseVersions(
+                    rawStableVersion,
+                    currentVersion,
+                  ) >=
+                  0
+          ? rawStableVersion
+          : null;
+      final bool isStableGraduation =
+          stableVersion != null && latest == stableVersion;
       if (latest.isEmpty ||
           AppUpdateService._readVersion(latest) != latest ||
-          AppUpdateService.compareVersions(latest, currentVersion) <= 0) {
+          (!isStableGraduation &&
+              AppUpdateService.compareVersions(latest, currentVersion) <= 0)) {
         return null;
       }
       final url = Uri.tryParse(saved['releaseUrl'] as String? ?? '');
@@ -851,6 +1026,16 @@ class _AppUpdateStartupCache {
               )
           ? download
           : null;
+      final Uri? stableRawUrl = Uri.tryParse(
+        saved['stableReleaseUrl'] as String? ?? '',
+      );
+      final String stablePageTag = stableRawUrl?.pathSegments.lastOrNull ?? '';
+      final Uri? stableReleaseUrl = stableVersion == null
+          ? null
+          : AppUpdateService._safeReleasePage(stableRawUrl, stablePageTag);
+      final List<String> stableHighlights = saved['stableHighlights'] is List
+          ? List<String>.from(saved['stableHighlights'] as List)
+          : const <String>[];
       return _AppUpdateStartupCache(
         retryAt,
         AppUpdateResult(
@@ -864,6 +1049,9 @@ class _AppUpdateStartupCache {
               ? '查看 Release'
               : saved['action'] as String,
           releaseHighlights: List<String>.from(saved['highlights'] as List),
+          availableStableVersion: stableVersion,
+          availableStableReleaseUrl: stableReleaseUrl,
+          availableStableHighlights: stableHighlights,
           message: saved['message'] as String?,
         ),
       );
@@ -888,6 +1076,10 @@ class _AppUpdateStartupCache {
                 'downloadUrl': available.downloadUrl?.toString(),
                 'action': available.downloadActionLabel,
                 'highlights': available.releaseHighlights,
+                'stableVersion': available.availableStableVersion,
+                'stableReleaseUrl': available.availableStableReleaseUrl
+                    ?.toString(),
+                'stableHighlights': available.availableStableHighlights,
                 'message': available.message,
               },
       });
@@ -954,6 +1146,24 @@ class AppUpdateController extends ChangeNotifier {
 
   /// 返回当前是否存在进行中的 GitHub 请求。
   bool get checking => _checking;
+
+  /// 返回当前安装包是否属于 Preview / Beta 预览版通道。
+  bool get isPreviewBuild =>
+      _updateService.isPreviewBuild(_result.currentVersion, _installation);
+
+  /// 预览版检测到的不低于当前版本号的新正式版本号。
+  String? get availableStableVersion =>
+      _availableUpdate?.availableStableVersion ??
+      _result.availableStableVersion;
+
+  /// 新正式版对应的安全 GitHub Release 页面地址。
+  Uri? get availableStableReleaseUrl =>
+      _availableUpdate?.availableStableReleaseUrl ??
+      _result.availableStableReleaseUrl;
+
+  /// 预览版是否已检测到新的正式版。
+  bool get hasNewStableRelease =>
+      availableStableVersion != null && availableStableVersion!.isNotEmpty;
 
   /// 返回设置入口是否应显示新版本红点。
   bool get hasUpdate => _availableUpdate != null;

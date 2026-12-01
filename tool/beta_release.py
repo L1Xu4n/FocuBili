@@ -49,8 +49,8 @@ def plan(beta, revision, pubspec=None):
     require(SHA.fullmatch(revision) is not None, "Expected a full lowercase source SHA")
     require(re.fullmatch(r"[1-9][0-9]*", str(beta)) is not None, "Invalid beta number")
     source = Path("pubspec.yaml").read_text(encoding="utf-8") if pubspec is None else pubspec
-    matches = re.findall(r"^version: (1\.9\.(?:0|[1-9][0-9]*))\+([1-9][0-9]*)\s*$", source, re.M)
-    require(len(matches) == 1, "Expected one committed numeric 1.9.x+build version")
+    matches = re.findall(r"^version: ((?:1\.9|2\.0)\.(?:0|[1-9][0-9]*))\+([1-9][0-9]*)\s*$", source, re.M)
+    require(len(matches) == 1, "Expected one committed numeric 1.9.x/2.0.x+build version")
     base = matches[0][0]
     preview = re.findall(r"^focubili_beta_build_number:[ 	]*([1-9][0-9]*)[ 	]*$", source, re.M)
     require(len(preview) == 1, "Expected one committed focubili_beta_build_number")

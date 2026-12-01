@@ -340,8 +340,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('规则范围和缺失资料'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('优先用视频作者'), findsOneWidget);
-      expect(find.textContaining('有冲突的多个来源不会被当成作者'), findsOneWidget);
+      expect(find.textContaining('仅在本机过滤搜索、投稿与订阅内容'), findsOneWidget);
+      expect(find.textContaining('不会修改 B 站账号'), findsOneWidget);
       await tester.tap(find.text('知道了'));
       await tester.pumpAndSettle();
       await tester.pageBack();

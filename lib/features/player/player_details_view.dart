@@ -69,15 +69,18 @@ extension _PlayerDetailsView on _PlayerPageState {
     required double height,
     required BoxFit fit,
     IconData placeholderIcon = Icons.image_outlined,
+    BilibiliImageVariant? imageVariant,
   }) {
     if (url.isEmpty) {
       return _buildDetailImagePlaceholder(width, height, placeholderIcon);
     }
     return AppNetworkImage(
       imageUrl: url,
-      imageVariant: width == height
-          ? BilibiliImageVariant.avatar
-          : BilibiliImageVariant.cover16x9,
+      imageVariant:
+          imageVariant ??
+          (width == height
+              ? BilibiliImageVariant.avatar
+              : BilibiliImageVariant.cover16x9),
       httpHeaders: const <String, String>{
         'Referer': 'https://www.bilibili.com/',
       },
@@ -669,37 +672,44 @@ extension _PlayerDetailsView on _PlayerPageState {
   }) {
     final bool busy = _interactionAction == action;
     final bool disabled = _interactionLoading || _interactionAction != null;
+    final tokens = V7ThemeTokens.of(context);
     return Expanded(
-      child: TextButton(
-        key: key,
-        onPressed: disabled ? null : onPressed,
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            busy
-                ? const SizedBox.square(
-                    dimension: 25,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(
-                    icon,
-                    size: 25,
-                    color: selected
-                        ? Theme.of(context).colorScheme.primary
-                        : null,
-                  ),
-            const SizedBox(height: 4),
-            Text(
-              value > 0 ? _formatCount(value) : label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+      child: Tooltip(
+        message: label,
+        child: TextButton(
+          key: key,
+          onPressed: disabled ? null : onPressed,
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            minimumSize: const Size(0, 48),
+            foregroundColor: selected
+                ? tokens.accentText
+                : tokens.textSecondary,
+            backgroundColor: selected ? tokens.accentSoft : null,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              busy
+                  ? const SizedBox.square(
+                      dimension: 25,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      icon,
+                      size: 25,
+                      color: selected ? tokens.accentText : null,
+                    ),
+              const SizedBox(height: 4),
+              Text(
+                value > 0 ? _formatCount(value) : label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -732,23 +742,58 @@ extension _PlayerDetailsView on _PlayerPageState {
     return (baseValue + delta).clamp(0, 1 << 31);
   }
 
-  /// 创建分享等仍为只读统计的展示项，不向用户伪造尚未接入的写操作。
-  Widget _buildReadOnlyStat(IconData icon, String label, int value) {
+  /// Shares the current video's public URL and keeps its published share count.
+  Widget _buildShareAction(int count) {
     return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(icon, size: 25),
-          const SizedBox(height: 4),
-          Text(
-            value > 0 ? _formatCount(value) : label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall,
+      child: Builder(
+        builder: (buttonContext) => Tooltip(
+          message: '分享',
+          child: TextButton(
+            key: const Key('video-share-button'),
+            onPressed: _activeVideo.bvid.isEmpty
+                ? null
+                : () => unawaited(_shareCurrentVideo(buttonContext)),
+            style: TextButton.styleFrom(
+              foregroundColor: V7ThemeTokens.of(context).textSecondary,
+              minimumSize: const Size(0, 48),
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.share_outlined, size: 25),
+                const SizedBox(height: 4),
+                Text(
+                  count > 0 ? _formatCount(count) : '分享',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
+  }
+
+  /// Anchors the native share sheet at the button on platforms that need it.
+  Future<void> _shareCurrentVideo(BuildContext buttonContext) async {
+    final anchor = buttonContext.findRenderObject() as RenderBox?;
+    final bvid = _activeVideo.bvid;
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: '${_activeVideo.title}\nhttps://www.bilibili.com/video/$bvid',
+          sharePositionOrigin: anchor != null && anchor.hasSize
+              ? anchor.localToGlobal(Offset.zero) & anchor.size
+              : null,
+        ),
+      );
+    } catch (_) {
+      if (mounted) _showTransientSnackBar('暂时无法分享此视频');
+    }
   }
 
   /// 根据播放源和读取进度，说明账号互动暂时锁定的原因。
@@ -769,114 +814,153 @@ extension _PlayerDetailsView on _PlayerPageState {
   Widget _buildVideoDescription() {
     final VideoStats stats = _activeVideo.stats;
     final interactionHint = _videoInteractionHint;
+    final tokens = V7ThemeTokens.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        SelectionArea(
-          child: Text(
-            _activeVideo.title,
-            key: const Key('video-title'),
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 14,
-          runSpacing: 6,
-          children: <Widget>[
-            _DetailMeta(
-              icon: Icons.play_circle_outline_rounded,
-              text: '${_formatCount(stats.viewCount)}播放',
-            ),
-            _DetailMeta(
-              icon: Icons.subtitles_outlined,
-              text: '${_formatCount(stats.danmakuCount)}弹幕',
-            ),
-            _DetailMeta(
-              icon: Icons.calendar_today_outlined,
-              text: _formatPublishedAt(_activeVideo.publishedAt),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Tooltip(
-          message: _activeVideo.isCourse ? '长按复制课程链接' : '长按复制 BV 号',
-          child: InkWell(
-            key: const Key('copy-bvid'),
-            // BV 文字长按函数只复制 BV 号，旁边显示的 AV 号不会混入剪贴板。
-            onLongPress: () => unawaited(_copyBvid()),
-            borderRadius: BorderRadius.circular(6),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(
-                _activeVideo.isCourse
-                    ? 'B站课堂 · SS${_activeVideo.courseSeasonId}'
-                    : _activeVideo.aid > 0
-                    ? '${_activeVideo.bvid}  AV${_activeVideo.aid}'
-                    : _activeVideo.bvid,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          ),
-        ),
-        if (_activeVideo.description.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          _buildExpandableDescription(),
-        ],
-        PlayerVideoTags(session: _tagSession),
-        if (!_activeVideo.isCourse) ...<Widget>[
-          const SizedBox(height: 18),
-          Row(
-            children: <Widget>[
-              _buildInteractionStat(
-                key: const Key('video-like-button'),
-                icon: _interactionState.isLiked
-                    ? Icons.thumb_up_alt
-                    : Icons.thumb_up_alt_outlined,
-                label: _interactionState.isLiked ? '已点赞' : '点赞',
-                value: _adjustedInteractionCount(
-                  stats.likeCount,
-                  _likeCountDelta,
+        V7CeramicCard(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectionArea(
+                child: Text(
+                  _activeVideo.title,
+                  key: const Key('video-title'),
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: tokens.text,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                  ),
                 ),
-                action: 'like',
-                selected: _interactionState.isLiked,
-                onPressed: _activeVideo.aid > 0 ? _toggleVideoLike : null,
               ),
-              _buildInteractionStat(
-                key: const Key('video-coin-button'),
-                icon: _interactionState.isCoined
-                    ? Icons.paid
-                    : Icons.paid_outlined,
-                label: _interactionState.isCoined ? '已投币' : '投币',
-                value: _adjustedInteractionCount(
-                  stats.coinCount,
-                  _coinCountDelta,
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 14,
+                runSpacing: 6,
+                children: <Widget>[
+                  _DetailMeta(
+                    icon: Icons.play_circle_outline_rounded,
+                    text: '${_formatCount(stats.viewCount)}播放',
+                  ),
+                  _DetailMeta(
+                    icon: Icons.subtitles_outlined,
+                    text: '${_formatCount(stats.danmakuCount)}弹幕',
+                  ),
+                  _DetailMeta(
+                    icon: Icons.calendar_today_outlined,
+                    text: _formatPublishedAt(_activeVideo.publishedAt),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Tooltip(
+                message: _activeVideo.isCourse ? '复制课程链接' : '复制 BV 号',
+                child: Ink(
+                  decoration: ShapeDecoration(
+                    color: tokens.surfaceSubtle,
+                    shape: StadiumBorder(
+                      side: BorderSide(color: tokens.border),
+                    ),
+                  ),
+                  child: InkWell(
+                    key: const Key('copy-bvid'),
+                    // BV 文字长按函数只复制 BV 号，旁边显示的 AV 号不会混入剪贴板。
+                    onTap: () => unawaited(_copyBvid()),
+                    onLongPress: () => unawaited(_copyBvid()),
+                    customBorder: const StadiumBorder(),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.content_copy_rounded,
+                            size: 12,
+                            color: tokens.textSecondary,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              _activeVideo.isCourse
+                                  ? 'B站课堂 · SS${_activeVideo.courseSeasonId}'
+                                  : _activeVideo.aid > 0
+                                  ? '${_activeVideo.bvid} · AV${_activeVideo.aid}'
+                                  : _activeVideo.bvid,
+                              style: _playerTimeStyle(
+                                (Theme.of(context).textTheme.bodySmall ??
+                                        const TextStyle())
+                                    .copyWith(color: tokens.textSecondary),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-                action: 'coin',
-                selected: _interactionState.isCoined,
-                onPressed:
-                    _activeVideo.aid > 0 && _interactionState.coinCount < 2
-                    ? _addVideoCoin
-                    : null,
               ),
-              _buildInteractionStat(
-                key: const Key('video-favorite-button'),
-                icon: _interactionState.isFavorited
-                    ? Icons.star
-                    : Icons.star_border_rounded,
-                label: _interactionState.isFavorited ? '已收藏' : '收藏',
-                value: _adjustedInteractionCount(
-                  stats.favoriteCount,
-                  _favoriteCountDelta,
-                ),
-                action: 'favorite',
-                selected: _interactionState.isFavorited,
-                onPressed: _activeVideo.aid > 0 ? _toggleVideoFavorite : null,
-              ),
-              _buildReadOnlyStat(Icons.share_outlined, '分享', stats.shareCount),
             ],
+          ),
+        ),
+        _buildDescriptionCard(),
+        if (!_activeVideo.isCourse) ...<Widget>[
+          const SizedBox(height: 8),
+          V7CeramicCard(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              children: <Widget>[
+                _buildInteractionStat(
+                  key: const Key('video-like-button'),
+                  icon: _interactionState.isLiked
+                      ? Icons.thumb_up_alt
+                      : Icons.thumb_up_alt_outlined,
+                  label: _interactionState.isLiked ? '已点赞' : '点赞',
+                  value: _adjustedInteractionCount(
+                    stats.likeCount,
+                    _likeCountDelta,
+                  ),
+                  action: 'like',
+                  selected: _interactionState.isLiked,
+                  onPressed: _activeVideo.aid > 0 ? _toggleVideoLike : null,
+                ),
+                _buildInteractionStat(
+                  key: const Key('video-coin-button'),
+                  icon: _interactionState.isCoined
+                      ? Icons.paid
+                      : Icons.paid_outlined,
+                  label: _interactionState.isCoined ? '已投币' : '投币',
+                  value: _adjustedInteractionCount(
+                    stats.coinCount,
+                    _coinCountDelta,
+                  ),
+                  action: 'coin',
+                  selected: _interactionState.isCoined,
+                  onPressed:
+                      _activeVideo.aid > 0 && _interactionState.coinCount < 2
+                      ? _addVideoCoin
+                      : null,
+                ),
+                _buildInteractionStat(
+                  key: const Key('video-favorite-button'),
+                  icon: _interactionState.isFavorited
+                      ? Icons.star
+                      : Icons.star_border_rounded,
+                  label: _interactionState.isFavorited ? '已收藏' : '收藏',
+                  value: _adjustedInteractionCount(
+                    stats.favoriteCount,
+                    _favoriteCountDelta,
+                  ),
+                  action: 'favorite',
+                  selected: _interactionState.isFavorited,
+                  onPressed: _activeVideo.aid > 0 ? _toggleVideoFavorite : null,
+                ),
+                _buildShareAction(stats.shareCount),
+              ],
+            ),
           ),
           if (interactionHint != null)
             Padding(
@@ -902,6 +986,43 @@ extension _PlayerDetailsView on _PlayerPageState {
             ),
         ],
       ],
+    );
+  }
+
+  /// Keeps the saved tag preference and wraps the existing tag controls in the description.
+  Widget _buildDescriptionCard() {
+    return ListenableBuilder(
+      listenable: _tagSession,
+      builder: (context, _) {
+        final hasDescription = _activeVideo.description.isNotEmpty;
+        if (!hasDescription && !_tagSession.visible) {
+          return const SizedBox.shrink();
+        }
+        final theme = Theme.of(context);
+        final tokens = V7ThemeTokens.of(context);
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: V7CeramicCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (hasDescription) _buildExpandableDescription(),
+                Theme(
+                  data: theme.copyWith(
+                    chipTheme: theme.chipTheme.copyWith(
+                      backgroundColor: tokens.surfaceSubtle,
+                      side: BorderSide(color: tokens.border),
+                      shape: const StadiumBorder(),
+                    ),
+                  ),
+                  child: PlayerVideoTags(session: _tagSession),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -935,7 +1056,10 @@ extension _PlayerDetailsView on _PlayerPageState {
   /// 创建最多三行的简介；确实溢出时才显示蓝色展开文字，并保留 @UP 点击能力。
   Widget _buildExpandableDescription() {
     final TextStyle style =
-        Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+        (Theme.of(context).textTheme.bodyMedium ?? const TextStyle()).copyWith(
+          color: V7ThemeTokens.of(context).textSecondary,
+          height: 1.4,
+        );
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final TextPainter painter = TextPainter(
@@ -945,6 +1069,7 @@ extension _PlayerDetailsView on _PlayerPageState {
           maxLines: 3,
         )..layout(maxWidth: constraints.maxWidth);
         final bool exceedsThreeLines = painter.didExceedMaxLines;
+        painter.dispose();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[

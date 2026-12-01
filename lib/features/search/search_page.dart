@@ -14,7 +14,9 @@ import '../../core/layout/adaptive_layout.dart';
 import '../../core/layout/adaptive_two_column_list.dart';
 import '../../core/layout/app_scroll_behavior.dart';
 import '../../core/router/app_router.dart';
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/drag_selection_region.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/user_search.dart';
 import '../../models/learning_list_entry.dart';
 import '../../models/video_preview.dart';
@@ -1240,38 +1242,25 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 打开用户类型筛选面板，支持全部、UP 主、普通用户和认证用户。
   Future<void> _openUserFilterSheet() async {
-    final UserSearchType? selectedType =
-        await showModalBottomSheet<UserSearchType>(
-          context: context,
-          showDragHandle: true,
-          builder: (BuildContext context) => SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('用户分类', style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: UserSearchType.values
-                        .map((UserSearchType type) {
-                          return ChoiceChip(
-                            label: Text(_userTypeLabel(type)),
-                            selected: type == _userFilter.type,
-                            // 用户分类标签函数把选择返回搜索页面，网络请求由外层统一发起。
-                            onSelected: (_) => Navigator.of(context).pop(type),
-                          );
-                        })
-                        .toList(growable: false),
-                  ),
-                ],
+    final selectedType = await SearchFilterSheet.show<UserSearchType>(
+      context,
+      builder: (context) => SearchFilterSheet(
+        title: '用户分类',
+        onClose: () => Navigator.of(context).pop(),
+        content: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final type in UserSearchType.values)
+              V7PillChip(
+                label: _userTypeLabel(type),
+                selected: type == _userFilter.type,
+                onTap: () => Navigator.of(context).pop(type),
               ),
-            ),
-          ),
-        );
+          ],
+        ),
+      ),
+    );
     if (!mounted || selectedType == null || selectedType == _userFilter.type) {
       return;
     }
@@ -1319,6 +1308,7 @@ class _SearchPageState extends State<SearchPage> {
       listEquals(a.titleKeywords, b.titleKeywords) &&
       listEquals(a.ownerKeywords, b.ownerKeywords);
 
+  /// Loads a fresh draft and commits settings only after applying the sheet.
   Future<void> _editFilterSheet() async {
     await _contentFilterReady;
     if (!mounted) return;
@@ -1341,13 +1331,8 @@ class _SearchPageState extends State<SearchPage> {
     Set<int> editingCategories = {..._categoryIds};
     SearchContentFilter editingContent = storedContent;
     final formKey = GlobalKey<FormState>();
-    final _FilterSelection?
-    selection = await showModalBottomSheet<_FilterSelection>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      useSafeArea: true,
-      constraints: const BoxConstraints(maxWidth: 720),
+    final selection = await SearchFilterSheet.show<_FilterSelection>(
+      context,
       builder: (BuildContext context) {
         return StatefulBuilder(
           // 筛选面板构建函数只修改临时条件，点击应用后才请求网络。
@@ -1374,6 +1359,7 @@ class _SearchPageState extends State<SearchPage> {
                     const SizedBox(height: 24),
                     _buildFilterSection<VideoPublishedRange>(
                       title: '发布日期',
+                      icon: Icons.calendar_today_outlined,
                       values: VideoPublishedRange.values,
                       selectedValue: editingFilter.publishedRange,
                       labelBuilder: _publishedRangeLabel,
@@ -1388,6 +1374,7 @@ class _SearchPageState extends State<SearchPage> {
                     const SizedBox(height: 20),
                     _buildFilterSection<VideoDurationRange>(
                       title: '内容时长',
+                      icon: Icons.schedule_rounded,
                       values: VideoDurationRange.values,
                       selectedValue: editingFilter.durationRange,
                       labelBuilder: _durationRangeLabel,
@@ -1400,9 +1387,9 @@ class _SearchPageState extends State<SearchPage> {
                       },
                     ),
                     const SizedBox(height: 20),
-                    Text(
-                      '内容分区',
-                      style: Theme.of(context).textTheme.titleMedium,
+                    const V7SectionHeader(
+                      title: '内容分区',
+                      icon: Icons.category_outlined,
                     ),
                     const Text(
                       '可多选，最多 ${MultiCategoryVideoSearch.maxSelectedCategories} 个。'
@@ -1465,7 +1452,7 @@ class _SearchPageState extends State<SearchPage> {
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: FilledButton(
+                      child: V7PrimaryButton(
                         // 筛选应用函数把临时条件返回搜索页面。
                         onPressed: () {
                           if (formKey.currentState!.validate()) {
@@ -1532,6 +1519,7 @@ class _SearchPageState extends State<SearchPage> {
   /// 创建筛选面板中一组带标题的单选标签。
   Widget _buildFilterSection<T>({
     required String title,
+    required IconData icon,
     required List<T> values,
     required T selectedValue,
     required String Function(T value) labelBuilder,
@@ -1540,18 +1528,18 @@ class _SearchPageState extends State<SearchPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        V7SectionHeader(title: title, icon: icon),
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,
           runSpacing: 4,
           children: values
               .map((T value) {
-                return ChoiceChip(
-                  label: Text(labelBuilder(value)),
+                return V7PillChip(
+                  label: labelBuilder(value),
                   selected: value == selectedValue,
                   // 筛选标签函数把选中的枚举值交给调用方更新临时条件。
-                  onSelected: (_) => onSelected(value),
+                  onTap: () => onSelected(value),
                 );
               })
               .toList(growable: false),
@@ -1678,45 +1666,52 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 创建视频与用户搜索之间共用的模式选择器。
   Widget _buildModeSelector() {
-    return SegmentedButton<_SearchMode>(
-      key: const Key('search-mode-selector'),
-      segments: const <ButtonSegment<_SearchMode>>[
-        ButtonSegment<_SearchMode>(
-          value: _SearchMode.videos,
-          icon: Icon(Icons.ondemand_video_outlined),
-          label: Text('视频'),
+    final tokens = V7ThemeTokens.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: SegmentedButton<_SearchMode>(
+        key: const Key('search-mode-selector'),
+        showSelectedIcon: false,
+        style: ButtonStyle(
+          side: const WidgetStatePropertyAll(BorderSide.none),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? tokens.accentSoft
+                : Colors.transparent,
+          ),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? tokens.accentText
+                : tokens.textSecondary,
+          ),
         ),
-        ButtonSegment<_SearchMode>(
-          value: _SearchMode.users,
-          icon: Icon(Icons.person_search_outlined),
-          label: Text('用户'),
-        ),
-      ],
-      selected: <_SearchMode>{_searchMode},
-      // 搜索模式函数在视频和用户结果之间切换。
-      onSelectionChanged: _changeSearchMode,
+        segments: const <ButtonSegment<_SearchMode>>[
+          ButtonSegment<_SearchMode>(
+            value: _SearchMode.videos,
+            icon: Icon(Icons.ondemand_video_outlined),
+            label: Text('视频'),
+          ),
+          ButtonSegment<_SearchMode>(
+            value: _SearchMode.users,
+            icon: Icon(Icons.person_search_outlined),
+            label: Text('用户', semanticsLabel: '搜索 UP 主和用户'),
+          ),
+        ],
+        selected: <_SearchMode>{_searchMode},
+        // 搜索模式函数在视频和用户结果之间切换。
+        onSelectionChanged: _changeSearchMode,
+      ),
     );
   }
 
-  /// 创建横屏搜索侧栏中的候选词、历史记录或操作提示。
+  /// 创建横屏搜索侧栏中的候选词和历史记录。
   Widget _buildWorkspaceSearchSupport() {
     final bool showSuggestions =
         _searchFocusNode.hasFocus && _suggestions.isNotEmpty;
     final bool showHistory = _searchHistory.isNotEmpty;
-    if (!showSuggestions && !showHistory) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Text(
-            '输入关键词、BV 号或用户名，结果会显示在右侧。',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-    }
     return ListView(
       padding: const EdgeInsets.fromLTRB(4, 12, 4, 24),
       children: <Widget>[
@@ -1741,7 +1736,6 @@ class _SearchPageState extends State<SearchPage> {
             child: Column(
               children: <Widget>[
                 _buildSearchHeader(),
-                const Divider(height: 1),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
                   child: SizedBox(
@@ -1754,12 +1748,11 @@ class _SearchPageState extends State<SearchPage> {
                     padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                     child: _buildSortAndFilterBar(),
                   ),
-                const Divider(height: 16),
                 Expanded(child: _buildWorkspaceSearchSupport()),
               ],
             ),
           ),
-          const VerticalDivider(width: 25),
+          const SizedBox(width: 25),
           Expanded(
             key: const Key('search-workspace-results'),
             child: Padding(
@@ -1784,9 +1777,11 @@ class _SearchPageState extends State<SearchPage> {
     child: _buildSearchScaffold(context),
   );
 
+  /// Chooses the workspace or compact search layout over the V7 page surface.
   Widget _buildSearchScaffold(BuildContext context) {
     final bool keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
+      backgroundColor: V7ThemeTokens.of(context).bg,
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         child: LayoutBuilder(
@@ -1813,7 +1808,6 @@ class _SearchPageState extends State<SearchPage> {
                 child: Column(
                   children: <Widget>[
                     _buildSearchHeader(),
-                    const Divider(height: 1),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
                       child: Center(
@@ -1849,66 +1843,74 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 创建带可选返回按钮的输入、清空和搜索一体栏。
   Widget _buildSearchHeader() {
-    return SizedBox(
-      height: 58,
-      child: Row(
-        children: <Widget>[
-          if (widget.onBackRequested != null)
-            IconButton(
-              key: const Key('search-back-button'),
-              // 返回按钮函数把搜索页交还给主框架首页。
-              onPressed: _batchSelection.active
-                  ? _batchBusy
-                        ? null
-                        : () => setState(_batchSelection.close)
-                  : widget.onBackRequested,
-              icon: const Icon(Icons.arrow_back_rounded),
-              tooltip: '返回首页',
-            ),
-          Expanded(
-            child: TextField(
-              key: const Key('search-input-field'),
-              controller: _controller,
-              focusNode: _searchFocusNode,
-              autofocus: false,
-              textInputAction: TextInputAction.search,
-              // 输入变化函数延迟请求候选词。
-              onChanged: _handleSearchInputChanged,
-              // 键盘确认函数复用标准搜索流程。
-              onSubmitted: (_) => _submitSearch(),
-              decoration: InputDecoration(
-                hintText: _searchMode == _SearchMode.videos
-                    ? '搜索关键词、BV 号或视频链接'
-                    : '搜索用户名',
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                filled: true,
-                fillColor: Theme.of(context).scaffoldBackgroundColor,
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+    final tokens = V7ThemeTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+      child: V7CeramicCard(
+        highlight: false,
+        padding: const EdgeInsets.only(left: 12, right: 2),
+        child: Row(
+          children: <Widget>[
+            if (widget.onBackRequested != null)
+              IconButton(
+                key: const Key('search-back-button'),
+                // 返回按钮函数把搜索页交还给主框架首页。
+                onPressed: _batchSelection.active
+                    ? _batchBusy
+                          ? null
+                          : () => setState(_batchSelection.close)
+                    : widget.onBackRequested,
+                icon: const Icon(Icons.arrow_back_rounded),
+                tooltip: '返回首页',
+              ),
+            Expanded(
+              child: TextField(
+                key: const Key('search-input-field'),
+                controller: _controller,
+                focusNode: _searchFocusNode,
+                autofocus: false,
+                textInputAction: TextInputAction.search,
+                // 输入变化函数延迟请求候选词。
+                onChanged: _handleSearchInputChanged,
+                // 键盘确认函数复用标准搜索流程。
+                onSubmitted: (_) => _submitSearch(),
+                decoration: InputDecoration(
+                  hintText: _searchMode == _SearchMode.videos
+                      ? '搜索关键词、BV 号或视频链接'
+                      : '搜索用户名',
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                ),
               ),
             ),
-          ),
-          IconButton(
-            key: const Key('search-clear-button'),
-            // 输入清空函数同时移除旧候选词和搜索结果。
-            onPressed: _clearInput,
-            icon: const Icon(Icons.close_rounded),
-            tooltip: '清空',
-          ),
-          IconButton(
-            key: const Key('search-submit-button'),
-            // 搜索按钮函数请求 BV 详情或关键词第一页结果。
-            onPressed: _loading ? null : _submitSearch,
-            icon: _loading
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.search_rounded),
-            tooltip: '搜索',
-          ),
-        ],
+            IconButton(
+              key: const Key('search-clear-button'),
+              // 输入清空函数同时移除旧候选词和搜索结果。
+              onPressed: _clearInput,
+              icon: const Icon(Icons.close_rounded),
+              tooltip: '清空',
+            ),
+            IconButton(
+              key: const Key('search-submit-button'),
+              // 搜索按钮函数请求 BV 详情或关键词第一页结果。
+              onPressed: _loading ? null : _submitSearch,
+              icon: _loading
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.search_rounded),
+              tooltip: '搜索',
+              style: IconButton.styleFrom(
+                foregroundColor: tokens.accentText,
+                backgroundColor: tokens.accentSoft,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2024,11 +2026,13 @@ class _SearchPageState extends State<SearchPage> {
                     const SizedBox(width: 6),
                 itemBuilder: (BuildContext context, int index) {
                   final VideoSearchOrder order = VideoSearchOrder.values[index];
-                  return ChoiceChip(
-                    label: Text(_orderLabel(order)),
+                  return V7PillChip(
+                    label: _orderLabel(order),
+                    icon: Icons.sort_rounded,
+                    compact: true,
                     selected: _filter.order == order,
                     // 排序标签函数立即用新顺序重新搜索第一页。
-                    onSelected: (_) => _changeSearchOrder(order),
+                    onTap: () => _changeSearchOrder(order),
                   );
                 },
               ),
@@ -2071,11 +2075,13 @@ class _SearchPageState extends State<SearchPage> {
                     const SizedBox(width: 6),
                 itemBuilder: (BuildContext context, int index) {
                   final UserSearchOrder order = UserSearchOrder.values[index];
-                  return ChoiceChip(
-                    label: Text(_userOrderLabel(order)),
+                  return V7PillChip(
+                    label: _userOrderLabel(order),
+                    icon: Icons.sort_rounded,
+                    compact: true,
                     selected: _userFilter.order == order,
                     // 用户排序标签函数按所选粉丝数或等级顺序重新搜索。
-                    onSelected: (_) => _changeUserSearchOrder(order),
+                    onTap: () => _changeUserSearchOrder(order),
                   );
                 },
               ),
@@ -2182,14 +2188,36 @@ class _SearchPageState extends State<SearchPage> {
     final VideoPreview? directResult = _directResult;
     if (directResult != null) {
       if (!_blocklist.includesPreview(directResult)) {
-        return Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('该视频或 UP 主已被屏蔽。'),
-              TextButton(onPressed: _openBlocklist, child: const Text('管理黑名单')),
-            ],
-          ),
+        return LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            return SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        '该视频或 UP 主已被屏蔽。',
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _openBlocklist,
+                        child: const Text('管理黑名单'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         );
       }
       final VideoSearchResult directRow = VideoSearchResult(
@@ -2516,6 +2544,16 @@ class _SearchPageState extends State<SearchPage> {
     final String episodeCountText = isDirectResult
         ? result.episodeCountText
         : _episodeCountTextFor(result);
+
+    /// Uses the original part lookup and confirmation for both row actions.
+    void handleMenuAction(_SearchResultMenuAction action) {
+      if (isDirectResult) {
+        _handleDirectResultMenuAction(action, directVideo);
+      } else {
+        _handleSearchResultMenuAction(action, result);
+      }
+    }
+
     final row = SearchVideoRow(
       rowKey: ValueKey<String>(
         '${isDirectResult ? 'direct' : 'search'}-${result.bvid}',
@@ -2527,6 +2565,20 @@ class _SearchPageState extends State<SearchPage> {
       danmakuCount: _formatCount(result.danmakuCount),
       opening: opening,
       selected: selected,
+      learningAction: selecting || !menuEnabled
+          ? null
+          : IconButton(
+              tooltip: isInLearningList ? '已在清单' : '加入清单',
+              icon: Icon(
+                isInLearningList
+                    ? Icons.playlist_add_check_rounded
+                    : Icons.playlist_add_rounded,
+                size: 19,
+                color: V7ThemeTokens.of(context).accentText,
+              ),
+              onPressed: () =>
+                  handleMenuAction(_SearchResultMenuAction.toggleLearningList),
+            ),
       onLongPress: canSelect ? () => _startVideoBatch(result.bvid) : null,
       thumbnailBuilder: (width) => _buildSearchThumbnail(
         result,
@@ -2621,13 +2673,7 @@ class _SearchPageState extends State<SearchPage> {
                     ),
                   ],
               // 更多菜单函数执行加入或取消加入，并阻止卡片同时跳转。
-              onSelected: (_SearchResultMenuAction action) {
-                if (isDirectResult) {
-                  _handleDirectResultMenuAction(action, directVideo);
-                  return;
-                }
-                _handleSearchResultMenuAction(action, result);
-              },
+              onSelected: handleMenuAction,
             ),
     );
     if (isDirectResult || episodeCountText.isNotEmpty) return row;
@@ -2687,11 +2733,10 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 创建封面加载过程中的低流量本地占位底图。
   Widget _buildThumbnailPlaceholder(BuildContext context, String url) {
+    final tokens = V7ThemeTokens.of(context);
     return ColoredBox(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      child: const Center(
-        child: Icon(Icons.image_outlined, color: Colors.black38),
-      ),
+      color: tokens.surfaceSubtle,
+      child: Center(child: Icon(Icons.image_outlined, color: tokens.textMuted)),
     );
   }
 
@@ -2707,14 +2752,20 @@ class _SearchPageState extends State<SearchPage> {
   Widget _buildThumbnailBadge(String text) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(4),
+        color: const Color(0xD10A0E16),
+        borderRadius: BorderRadius.circular(5),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
         child: Text(
           text,
-          style: const TextStyle(color: Colors.white, fontSize: 11),
+          style: v7TabularFiguresStyle(
+            const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ),
       ),
     );
@@ -2732,7 +2783,7 @@ class _SearchPageState extends State<SearchPage> {
         .join('、');
     final orderDescription = switch (_filter.order) {
       VideoSearchOrder.relevance => '按各区名次交替排列',
-      VideoSearchOrder.mostFavorited => '按已加载收藏数排序，缺失时按各区名次排列',
+      VideoSearchOrder.mostFavorited => '按收藏数排序',
       _ => '按已加载结果排序',
     };
     return Padding(
@@ -2780,9 +2831,8 @@ class _SearchPageState extends State<SearchPage> {
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
             child: Text(
               '已隐藏 ${_searchResults.length - _visibleSearchResults.length} 条 · '
-              '已过滤 $_filteredLearningCount 条可能与学习无关的内容'
-              ' · 黑名单 ${_searchResults.where((result) => !_blocklistIncludes(result)).length} 条'
-              '（各规则命中可能重叠）',
+              '已过滤 $_filteredLearningCount 条娱乐内容'
+              ' · 黑名单 ${_searchResults.where((result) => !_blocklistIncludes(result)).length} 条',
               key: const Key('search-filtered-count'),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,

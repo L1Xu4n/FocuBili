@@ -1,4 +1,3 @@
-import 'package:focubili/features/common/app_network_image.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -7,13 +6,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/layout/adaptive_page_frame.dart';
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/drag_selection_region.dart';
+import '../../core/widgets/v7_surface.dart';
+import '../../models/learning_course_summary.dart';
 import '../../models/learning_list_entry.dart';
 import '../../models/learning_subject_folder.dart';
 import '../../services/bilibili_service.dart';
 import '../../services/learning_list_service.dart';
-import 'learning_video_launcher.dart';
+import '../../services/visual_preferences_service.dart';
+import '../profile/app_favorite_folders_page.dart';
+import '../profile/offline_videos_page.dart';
+import 'course_group_card.dart';
 import 'learning_folder_appearance.dart';
+import 'learning_video_launcher.dart';
+import 'today_learning_view.dart';
+
+/// 学习清单支持按自然日查看计划，或按课程管理已加入的分 P。
+enum LearningListViewMode { today, courses }
 
 /// 展示并管理保存在当前设备上的学习任务，不包含账号或云端同步功能。
 class LearningListPage extends StatefulWidget {
@@ -22,10 +32,18 @@ class LearningListPage extends StatefulWidget {
     super.key,
     this.learningListService,
     this.videoService,
+    this.initialViewMode = LearningListViewMode.courses,
+    this.embeddedInShell = false,
+    this.onOpenNavigation,
+    this.onStartFocusForEntry,
   });
 
   final LearningListService? learningListService;
   final BilibiliService? videoService;
+  final LearningListViewMode initialViewMode;
+  final bool embeddedInShell;
+  final VoidCallback? onOpenNavigation;
+  final Future<void> Function(LearningListEntry entry)? onStartFocusForEntry;
 
   /// 创建保存任务列表、搜索、排序和异步操作反馈的页面状态。
   @override
@@ -38,6 +56,15 @@ class _LearningListPageState extends State<LearningListPage> {
   late final BilibiliService _videoService;
   late final TextEditingController _searchController;
   final ScrollController _listController = ScrollController();
+  late LearningListViewMode _viewMode;
+  final Set<String> _collapsedCourses = {};
+  bool _editingPartOrder = false;
+  bool _todaySeeded = false;
+  Future<void>? _seedingToday;
+  Timer? _nextDayTimer;
+  int _loadGeneration = 0;
+  VisualPreferencesController? _localVisualPreferences;
+  bool _hasVisualPreferencesScope = false;
   List<LearningListEntry> _entries = const <LearningListEntry>[];
   List<LearningSubjectFolder> _folders = const [];
   bool _allFolders = true;
@@ -50,6 +77,8 @@ class _LearningListPageState extends State<LearningListPage> {
   bool _selecting = false;
   final Set<String> _selected = {};
   String? _selectionAnchorId;
+  final GlobalKey _selectionStartRow = GlobalKey();
+  String? _selectionStartId;
 
   bool get _supportsShiftSelection =>
       !kIsWeb &&
@@ -87,44 +116,121 @@ class _LearningListPageState extends State<LearningListPage> {
     _learningListService = widget.learningListService ?? LearningListService();
     _videoService = widget.videoService ?? BilibiliVideoInfoService();
     _searchController = TextEditingController();
-    unawaited(_reloadEntries(loadSort: true));
+    _viewMode = widget.initialViewMode;
+    LearningListService.revision.addListener(_onRevision);
+    _scheduleDayChange();
+    unawaited(
+      _reloadEntries(seedToday: _viewMode == LearningListViewMode.today),
+    );
+  }
+
+  /// 独立路由也会读取本机外观偏好，已有全局作用域时直接共用。
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _hasVisualPreferencesScope =
+        VisualPreferencesScope.maybeOf(context) != null;
+    if (!_hasVisualPreferencesScope) {
+      final controller = _localVisualPreferences ??=
+          VisualPreferencesController();
+      unawaited(controller.initialize());
+    }
   }
 
   /// 页面销毁时释放搜索和滚动控制器。
   @override
   void dispose() {
+    LearningListService.revision.removeListener(_onRevision);
+    _nextDayTimer?.cancel();
+    _localVisualPreferences?.dispose();
     _searchController.dispose();
     _listController.dispose();
     super.dispose();
   }
 
   /// 重新读取本机任务；刷新期间保留旧列表，避免界面突然跳为空白。
-  Future<void> _reloadEntries({bool loadSort = false}) async {
-    if (mounted) {
+  Future<void> _reloadEntries({
+    bool seedToday = false,
+    bool background = false,
+  }) async {
+    if (!mounted) return;
+    if (!background) {
       setState(() => _loading = true);
     }
-    final state = await _learningListService.loadState();
-    final newestFirst = loadSort
-        ? await _learningListService.loadNewestFirst().catchError(
-            (Object _) => false,
-          )
-        : null;
-    if (!mounted) {
-      return;
+    if (seedToday && !_todaySeeded) {
+      await (_seedingToday ??= _seedToday());
+      _seedingToday = null;
     }
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
+    final state = await _learningListService.loadState();
+    final newestFirst = await _learningListService.loadNewestFirst().catchError(
+      (Object _) => _newestFirst,
+    );
+    if (!mounted || generation != _loadGeneration) return;
     setState(() {
+      _newestFirst = newestFirst;
+      if (newestFirst) _editingPartOrder = false;
       if (!_learningListService.readFailed) _applyState(state);
-      if (newestFirst != null) _newestFirst = newestFirst;
       _loading = false;
     });
   }
 
+  /// 在首次进入今日计划时补种一次，原有课程入口仍保持只读加载。
+  Future<void> _seedToday() async {
+    try {
+      await _learningListService.ensureInitialTodaySeed();
+      _todaySeeded = true;
+    } catch (_) {
+      _showSaveError();
+    }
+  }
+
+  /// 接收其他页面的成功写入，静默刷新当前清单和学科分组。
+  void _onRevision() => unawaited(_reloadEntries(background: true));
+
+  /// 到本地午夜时更新两种视图的今日标记，不写入清单。
+  void _scheduleDayChange() {
+    final now = DateTime.now();
+    final nextDay = DateTime(now.year, now.month, now.day + 1);
+    _nextDayTimer = Timer(nextDay.difference(now), () {
+      setState(() {});
+      _scheduleDayChange();
+    });
+  }
+
+  /// 切换视图，离开课程时退出多选，进入今日时加载首次计划。
+  void _selectView(LearningListViewMode mode) {
+    if (mode == _viewMode) return;
+    setState(() {
+      _viewMode = mode;
+      _selecting = false;
+      _clearSelection();
+    });
+    if (mode == LearningListViewMode.today && !_todaySeeded) {
+      unawaited(_reloadEntries(seedToday: true));
+    }
+  }
+
+  /// 读取当天分 P，沿用清单的手动顺序或最近加入优先设置。
+  List<LearningListEntry> get _todayEntries {
+    final entries = _learningListService.projectTodayEntries(_entries);
+    if (!_newestFirst) return entries;
+    return List.of(entries)..sort(_compareNewestWithCompletion);
+  }
+
+  /// 保存最新优先或手动顺序，失败时保留当前选项。
   Future<void> _setNewestFirst(bool value) async {
     if (_sortSaving || _reordering || value == _newestFirst) return;
     setState(() => _sortSaving = true);
     try {
       await _learningListService.saveNewestFirst(value);
-      if (mounted) setState(() => _newestFirst = value);
+      if (mounted) {
+        setState(() {
+          _newestFirst = value;
+          if (value) _editingPartOrder = false;
+        });
+      }
     } catch (_) {
       _showSaveError();
     } finally {
@@ -176,23 +282,25 @@ class _LearningListPageState extends State<LearningListPage> {
   void _clearSelection() {
     _selected.clear();
     _selectionAnchorId = null;
+    _selectionStartId = null;
   }
 
-  void _beginSelection(LearningListEntry entry, BuildContext rowContext) {
+  /// 开启分 P 多选，并在工具栏出现后让首个选中行尽量保持可见。
+  void _beginSelection(LearningListEntry entry) {
     if (!_canSelectTasks || _selecting || !_matchesQuery(entry)) return;
     setState(() {
       _selecting = true;
       _selected.add(entry.stableId);
       _selectionAnchorId = entry.stableId;
+      _selectionStartId = entry.stableId;
     });
     // The newly shown bulk-action toolbar may push this row below the fold.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !rowContext.mounted ||
-          !_selecting ||
-          !_selected.contains(entry.stableId)) {
+      if (!mounted || !_selecting || !_selected.contains(entry.stableId)) {
         return;
       }
+      final rowContext = _selectionStartRow.currentContext;
+      if (rowContext == null) return;
       unawaited(
         Scrollable.ensureVisible(
           rowContext,
@@ -290,14 +398,24 @@ class _LearningListPageState extends State<LearningListPage> {
         )
         .toList(growable: false);
     if (_newestFirst) {
-      entries.sort((a, b) {
-        final newest = b.addedAt.compareTo(a.addedAt);
-        if (newest != 0) return newest;
-        final manual = a.sortOrder.compareTo(b.sortOrder);
-        return manual == 0 ? a.stableId.compareTo(b.stableId) : manual;
-      });
+      entries.sort(_compareNewest);
     }
     return entries;
+  }
+
+  /// 最新加入优先，同一时间则沿用手动序号和稳定 ID。
+  int _compareNewest(LearningListEntry a, LearningListEntry b) {
+    final newest = b.addedAt.compareTo(a.addedAt);
+    if (newest != 0) return newest;
+    final manual = a.sortOrder.compareTo(b.sortOrder);
+    return manual == 0 ? a.stableId.compareTo(b.stableId) : manual;
+  }
+
+  /// 最近加入排序时也把完成的分 P 保留在末尾。
+  int _compareNewestWithCompletion(LearningListEntry a, LearningListEntry b) {
+    final completion = (a.status == LearningListStatus.completed ? 1 : 0)
+        .compareTo(b.status == LearningListStatus.completed ? 1 : 0);
+    return completion == 0 ? _compareNewest(a, b) : completion;
   }
 
   List<LearningListEntry> get _activeEntries =>
@@ -307,19 +425,30 @@ class _LearningListPageState extends State<LearningListPage> {
       _visibleEntries(completed: true);
 
   /// 查询任务视频详情并打开播放器，返回后刷新可能由播放器更新的学习进度。
-  Future<void> _openEntry(LearningListEntry entry) async {
+  Future<void> _openEntry(
+    LearningListEntry entry, {
+    bool startFocus = false,
+  }) async {
     if (_openingStableId != null || _updatingStableId != null || _reordering) {
       return;
     }
     setState(() => _openingStableId = entry.stableId);
     try {
-      await LearningVideoLauncher.open(
-        context,
-        entry,
-        service: _videoService,
-        learningListService: _learningListService,
-        playlist: [..._activeEntries, ..._completedEntries],
-      );
+      final onStartFocus = widget.onStartFocusForEntry;
+      if (startFocus && onStartFocus != null) {
+        await onStartFocus(entry);
+      } else {
+        await LearningVideoLauncher.open(
+          context,
+          entry,
+          service: _videoService,
+          learningListService: _learningListService,
+          playlist: _viewMode == LearningListViewMode.today
+              ? _todayEntries
+              : [..._activeEntries, ..._completedEntries],
+          startFocusMode: startFocus,
+        );
+      }
       if (mounted) {
         await _reloadEntries();
       }
@@ -342,21 +471,45 @@ class _LearningListPageState extends State<LearningListPage> {
     }
     setState(() => _updatingStableId = entry.stableId);
     try {
-      final List<LearningListEntry> updated = await _learningListService
-          .updateStatus(entry.bvid, status, partCid: entry.partCid);
+      final state = await _learningListService.setEntryStatus(
+        entry.stableId,
+        status,
+      );
       if (!mounted) {
         return;
       }
-      setState(() {
-        _entries = updated;
-        _pruneHiddenSelection();
-      });
+      setState(() => _applyState(state));
     } catch (_) {
       _showSaveError();
     } finally {
       if (mounted) {
         setState(() => _updatingStableId = null);
       }
+    }
+  }
+
+  /// 写入或清除当前分 P 的计划日期，保留任务本身及其学习进度。
+  Future<void> _changePlan(LearningListEntry entry, String? dayKey) async {
+    if (_updatingStableId != null || _openingStableId != null || _reordering) {
+      return;
+    }
+    setState(() => _updatingStableId = entry.stableId);
+    try {
+      if (dayKey == null &&
+          !_todaySeeded &&
+          _viewMode == LearningListViewMode.courses) {
+        await (_seedingToday ??= _seedToday());
+        _seedingToday = null;
+      }
+      final state = await _learningListService.setPlannedForDay(
+        entry.stableId,
+        dayKey,
+      );
+      if (mounted) setState(() => _applyState(state));
+    } catch (_) {
+      _showSaveError();
+    } finally {
+      if (mounted) setState(() => _updatingStableId = null);
     }
   }
 
@@ -428,6 +581,11 @@ class _LearningListPageState extends State<LearningListPage> {
     );
     final LearningListEntry moved = reordered.removeAt(oldIndex);
     reordered.insert(targetIndex, moved);
+    await _savePartOrder(reordered);
+  }
+
+  /// 持久化当前学科的完整未完成顺序，沿用原有保存失败反馈。
+  Future<void> _savePartOrder(List<LearningListEntry> reordered) async {
     setState(() => _reordering = true);
     try {
       final List<LearningListEntry> updated = await _learningListService
@@ -943,7 +1101,8 @@ class _LearningListPageState extends State<LearningListPage> {
     );
   }
 
-  Widget _buildFolderHeader() => Column(
+  /// 复用同一组学科控件，窄屏横向滚动，宽屏在侧栏纵向排列。
+  Widget _buildFolderHeader({bool inSidebar = false}) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Row(
@@ -960,48 +1119,58 @@ class _LearningListPageState extends State<LearningListPage> {
         ],
       ),
       LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  key: const Key('learning-folder-all'),
-                  label: Text('全部学科（${_entries.length}）'),
-                  selected: _allFolders,
-                  onSelected: (_) => setState(() {
-                    _allFolders = true;
-                    _clearSelection();
-                  }),
-                ),
+        builder: (context, constraints) {
+          final chips = <Widget>[
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                key: const Key('learning-folder-all'),
+                label: Text('全部学科（${_entries.length}）'),
+                selected: _allFolders,
+                onSelected: (_) => _selectFolder(null, all: true),
               ),
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  key: const Key('learning-folder-ungrouped'),
-                  label: Text(
-                    '未分组（${_entries.where((entry) => entry.folderId == null).length}）',
-                  ),
-                  selected: !_allFolders && _folderId == null,
-                  onSelected: (_) => setState(() {
-                    _allFolders = false;
-                    _folderId = null;
-                    _clearSelection();
-                  }),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                key: const Key('learning-folder-ungrouped'),
+                label: Text(
+                  '未分组（${_entries.where((entry) => entry.folderId == null).length}）',
                 ),
+                selected: !_allFolders && _folderId == null,
+                onSelected: (_) => _selectFolder(null),
               ),
-              for (final folder in _folders)
-                _buildFolderChip(folder, maxWidth: constraints.maxWidth),
-            ],
-          ),
-        ),
+            ),
+            for (final folder in _folders)
+              _buildFolderChip(folder, maxWidth: constraints.maxWidth),
+          ];
+          return inSidebar
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: chips,
+                )
+              : SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(children: chips),
+                );
+        },
       ),
       if (_folderBusy) const LinearProgressIndicator(),
       const SizedBox(height: 8),
     ],
   );
 
+  /// 选择学科时打开该学科的课程，并清除此前的批量选择。
+  void _selectFolder(String? folderId, {bool all = false}) {
+    _selectView(LearningListViewMode.courses);
+    setState(() {
+      _allFolders = all;
+      if (!all) _folderId = folderId;
+      _clearSelection();
+    });
+  }
+
+  /// 学科徽标和管理按钮复用已有外观和交互。
   Widget _buildFolderChip(
     LearningSubjectFolder folder, {
     required double maxWidth,
@@ -1043,11 +1212,7 @@ class _LearningListPageState extends State<LearningListPage> {
               ],
             ),
           ),
-          onSelected: (_) => setState(() {
-            _allFolders = false;
-            _folderId = folder.id;
-            _clearSelection();
-          }),
+          onSelected: (_) => _selectFolder(folder.id),
           // Keep the native vertical padding and trim only the menu end.
           padding: const EdgeInsetsDirectional.fromSTEB(8, 8, 4, 8),
           // InputChip's separate trailing action opens management, not deletion.
@@ -1075,17 +1240,6 @@ class _LearningListPageState extends State<LearningListPage> {
     }
   }
 
-  /// 将视频时间格式化为 mm:ss 或 h:mm:ss，供任务进度与分 P 时间显示。
-  String _formatPosition(Duration value) {
-    final int seconds = value.inSeconds.clamp(0, 24 * 60 * 60);
-    final int hours = seconds ~/ 3600;
-    final int minutes = (seconds % 3600) ~/ 60;
-    final int rest = seconds % 60;
-    return hours > 0
-        ? '$hours:${minutes.toString().padLeft(2, '0')}:${rest.toString().padLeft(2, '0')}'
-        : '$minutes:${rest.toString().padLeft(2, '0')}';
-  }
-
   /// 为三种学习状态返回稳定且有区分度的主题颜色。
   Color _statusColor(BuildContext context, LearningListStatus status) {
     final ColorScheme colors = Theme.of(context).colorScheme;
@@ -1096,27 +1250,7 @@ class _LearningListPageState extends State<LearningListPage> {
     };
   }
 
-  /// 创建无网络封面或图片加载失败时的本地占位区域。
-  Widget _buildThumbnail(LearningListEntry entry) {
-    if (entry.thumbnailUrl.isEmpty) {
-      return _buildThumbnailPlaceholder();
-    }
-    return AppNetworkImage(
-      imageUrl: entry.thumbnailUrl,
-      fit: BoxFit.cover,
-      errorWidget: (BuildContext context, String url, Object error) =>
-          _buildThumbnailPlaceholder(),
-    );
-  }
-
-  /// 创建学习任务封面缺失时使用的固定视频图标。
-  Widget _buildThumbnailPlaceholder() {
-    return const ColoredBox(
-      color: Colors.black12,
-      child: Center(child: Icon(Icons.menu_book_outlined)),
-    );
-  }
-
+  /// 保留分 P 行的键和值，供原有拖选、排序以及定位使用。
   Widget _buildSelectableEntry(
     LearningListEntry entry, {
     required int selectionIndex,
@@ -1124,11 +1258,14 @@ class _LearningListPageState extends State<LearningListPage> {
   }) => DragSelectionTarget(
     key: ValueKey(entry.stableId),
     index: selectionIndex,
-    builder: (context, handleKey) => _buildEntryCard(
-      context,
-      entry,
-      handleKey: handleKey,
-      reorderIndex: reorderIndex,
+    builder: (context, handleKey) => KeyedSubtree(
+      key: _selectionStartId == entry.stableId ? _selectionStartRow : null,
+      child: _buildEntryCard(
+        context,
+        entry,
+        handleKey: handleKey,
+        reorderIndex: reorderIndex,
+      ),
     ),
   );
 
@@ -1136,157 +1273,157 @@ class _LearningListPageState extends State<LearningListPage> {
   Widget _buildEntryCard(
     BuildContext rowContext,
     LearningListEntry entry, {
-    required Key handleKey,
+    Key? handleKey,
     int? reorderIndex,
+    bool insideCourse = false,
   }) {
     final bool opening = _openingStableId == entry.stableId;
     final bool updating = _updatingStableId == entry.stableId;
     final bool completed = entry.status == LearningListStatus.completed;
     final bool checked = _selected.contains(entry.stableId);
-    final double progress = entry.duration > Duration.zero
-        ? (entry.position.inMilliseconds / entry.duration.inMilliseconds)
-              .clamp(0, 1)
-              .toDouble()
-        : 0;
     var shiftClick = false;
-    final card = Card(
+    final tokens = V7ThemeTokens.of(rowContext);
+    final tabular =
+        VisualPreferencesScope.maybeOf(rowContext)?.preferences.tabularTime ??
+        true;
+    final partTitle = 'P${entry.partPageNumber} ${entry.partTitle}'.trimRight();
+    final body = Column(
       key: Key('learning-list-${entry.stableId}'),
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: <Widget>[
-          ListTile(
-            contentPadding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
-            leading: _selecting
-                ? Checkbox(
-                    key: handleKey,
-                    value: checked,
-                    semanticLabel: entry.title,
-                    onChanged: _canSelectTasks
-                        ? (value) => _changeEntrySelection(
-                            entry,
-                            checked: value == true,
-                            extend: shiftClick,
-                          )
-                        : null,
-                  )
-                : SizedBox(
-                    width: 88,
-                    height: 54,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: _buildThumbnail(entry),
-                    ),
-                  ),
-            title: Text(
-              entry.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-            subtitle: Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                'P${entry.partPageNumber} ${entry.partTitle}\n${entry.ownerName}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (updating)
-                  const SizedBox.square(
-                    dimension: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
-                  PopupMenuButton<Object>(
-                    key: Key('learning-status-${entry.stableId}'),
-                    tooltip: '管理学习任务',
-                    onSelected: (action) {
-                      if (action is LearningListStatus) {
-                        unawaited(_changeStatus(entry, action));
-                      } else if (action == 'move') {
-                        unawaited(_moveToFolder({entry.stableId}));
-                      } else if (action == 'remove') {
-                        unawaited(_confirmRemove(entry));
-                      }
-                    },
-                    itemBuilder: (BuildContext context) => [
-                      for (final status in LearningListStatus.values)
-                        PopupMenuItem<Object>(
-                          value: status,
-                          child: Row(
-                            children: <Widget>[
-                              Icon(
-                                status == entry.status
-                                    ? Icons.check_circle_rounded
-                                    : Icons.circle_outlined,
-                                color: _statusColor(context, status),
-                                size: 18,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(status.label),
-                            ],
-                          ),
-                        ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem<Object>(
-                        key: Key('move-learning-${entry.stableId}'),
-                        value: 'move',
-                        enabled:
-                            !_folderBusy &&
-                            !opening &&
-                            !updating &&
-                            !_reordering,
-                        child: const Text('移动到学科分组'),
-                      ),
-                      PopupMenuItem<Object>(
-                        key: Key('remove-learning-${entry.stableId}'),
-                        value: 'remove',
-                        enabled: !opening && !updating && !_reordering,
-                        child: const Text('移出学习清单'),
-                      ),
-                    ],
-                  ),
-                if (reorderIndex != null) ...<Widget>[
-                  const SizedBox(width: 2),
-                  ReorderableDragStartListener(
-                    index: reorderIndex,
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Icon(Icons.drag_handle_rounded),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-            onTap: _selecting
-                ? _canSelectTasks
-                      ? () => _changeEntrySelection(
+      children: <Widget>[
+        ListTile(
+          contentPadding: EdgeInsets.fromLTRB(
+            12,
+            insideCourse ? 0 : 10,
+            8,
+            insideCourse ? 0 : 4,
+          ),
+          leading: _selecting
+              ? Checkbox(
+                  key: handleKey,
+                  value: checked,
+                  semanticLabel: entry.title,
+                  onChanged: _canSelectTasks
+                      ? (value) => _changeEntrySelection(
                           entry,
-                          checked: !checked,
+                          checked: value == true,
                           extend: shiftClick,
                         )
-                      : null
-                : opening || updating || _reordering
-                ? null
-                : () => unawaited(_openEntry(entry)),
-            onLongPress: !_selecting && _canSelectTasks
-                ? () => _beginSelection(entry, rowContext)
-                : null,
+                      : null,
+                )
+              : insideCourse
+              ? null
+              : LearningCover(url: entry.thumbnailUrl),
+          title: Text(
+            insideCourse ? partTitle : entry.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
+          subtitle: insideCourse
+              ? null
+              : Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '$partTitle\n${entry.ownerName}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (updating)
+                const SizedBox.square(
+                  dimension: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                PopupMenuButton<Object>(
+                  key: Key('learning-status-${entry.stableId}'),
+                  tooltip: '管理学习任务',
+                  onSelected: (action) {
+                    if (action is LearningListStatus) {
+                      unawaited(_changeStatus(entry, action));
+                    } else if (action == 'move') {
+                      unawaited(_moveToFolder({entry.stableId}));
+                    } else if (action == 'remove') {
+                      unawaited(_confirmRemove(entry));
+                    }
+                  },
+                  itemBuilder: (BuildContext context) => [
+                    for (final status in LearningListStatus.values)
+                      PopupMenuItem<Object>(
+                        value: status,
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              status == entry.status
+                                  ? Icons.check_circle_rounded
+                                  : Icons.circle_outlined,
+                              color: _statusColor(context, status),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(status.label),
+                          ],
+                        ),
+                      ),
+                    const PopupMenuDivider(),
+                    PopupMenuItem<Object>(
+                      key: Key('move-learning-${entry.stableId}'),
+                      value: 'move',
+                      enabled:
+                          !_folderBusy && !opening && !updating && !_reordering,
+                      child: const Text('移动到学科分组'),
+                    ),
+                    PopupMenuItem<Object>(
+                      key: Key('remove-learning-${entry.stableId}'),
+                      value: 'remove',
+                      enabled: !opening && !updating && !_reordering,
+                      child: const Text('移出学习清单'),
+                    ),
+                  ],
+                ),
+              if (reorderIndex != null) ...<Widget>[
+                const SizedBox(width: 2),
+                ReorderableDragStartListener(
+                  index: reorderIndex,
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Icon(Icons.drag_handle_rounded),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          onTap: _selecting
+              ? _canSelectTasks
+                    ? () => _changeEntrySelection(
+                        entry,
+                        checked: !checked,
+                        extend: shiftClick,
+                      )
+                    : null
+              : opening || updating || _reordering
+              ? null
+              : () => unawaited(_openEntry(entry)),
+          onLongPress: !_selecting && _canSelectTasks
+              ? () => _beginSelection(entry)
+              : null,
+        ),
+        if (insideCourse)
+          _buildCoursePartActions(entry, tokens, tabular: tabular)
+        else ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final style = Theme.of(context).textTheme.labelSmall;
                 final time =
-                    '${_formatPosition(entry.position)} / ${_formatPosition(entry.duration)}';
+                    '${formatLearningPosition(entry.position)} / ${formatLearningPosition(entry.duration)}';
                 final label = Text(time, style: style);
                 final bar = LinearProgressIndicator(
-                  value: progress,
+                  value: learningPartProgress(entry),
                   minHeight: 5,
                   borderRadius: BorderRadius.circular(999),
                 );
@@ -1383,7 +1520,7 @@ class _LearningListPageState extends State<LearningListPage> {
             ),
           ),
         ],
-      ),
+      ],
     );
     return Listener(
       onPointerUp: _selecting && _supportsShiftSelection
@@ -1399,7 +1536,51 @@ class _LearningListPageState extends State<LearningListPage> {
               scheduleMicrotask(() => shiftClick = false);
             }
           : null,
-      child: card,
+      child: insideCourse ? body : V7CeramicCard(child: body),
+    );
+  }
+
+  /// 为展开分 P 提供进度、加入今日与直接播放的快捷操作。
+  Widget _buildCoursePartActions(
+    LearningListEntry entry,
+    V7ThemeTokens tokens, {
+    required bool tabular,
+  }) {
+    final today = LearningListService.dayKeyFor(DateTime.now());
+    final planned = entry.plannedDayKey == today;
+    final busy =
+        _openingStableId != null || _updatingStableId != null || _reordering;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 8, 2),
+      child: Wrap(
+        spacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '${entry.status.label} · ${formatLearningPosition(entry.position)} / ${formatLearningPosition(entry.duration)}',
+            style: v7TabularFiguresStyle(
+              Theme.of(
+                context,
+              ).textTheme.labelSmall?.copyWith(color: tokens.textSecondary),
+              enabled: tabular,
+            ),
+          ),
+          V7PillChip(
+            key: Key('learning-plan-${entry.stableId}'),
+            label: planned ? '✓ 已在今日' : '+ 今日待学',
+            selected: planned,
+            compact: true,
+            onTap: busy
+                ? null
+                : () => unawaited(_changePlan(entry, planned ? null : today)),
+          ),
+          TextButton(
+            key: Key('continue-learning-${entry.stableId}'),
+            onPressed: busy ? null : () => unawaited(_openEntry(entry)),
+            child: const Text('看这节'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1492,7 +1673,7 @@ class _LearningListPageState extends State<LearningListPage> {
   }
 
   /// 创建拖拽排序前的说明，搜索时提示用户清空关键词后再调整完整顺序。
-  Widget _buildListHeader() {
+  Widget _buildListHeader({required bool inSidebar}) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       child: Column(
@@ -1500,7 +1681,7 @@ class _LearningListPageState extends State<LearningListPage> {
         children: <Widget>[
           if (_learningListService.readFailed)
             const Text('学习清单读取失败，原数据保留。请重试。'),
-          _buildFolderHeader(),
+          if (!inSidebar) _buildFolderHeader(),
           Wrap(
             spacing: 8,
             children: [
@@ -1522,7 +1703,11 @@ class _LearningListPageState extends State<LearningListPage> {
             children: [
               Expanded(
                 child: Text(
-                  _query.isEmpty ? '待学习' : '搜索结果',
+                  _query.isNotEmpty
+                      ? '搜索结果'
+                      : _editingPartOrder
+                      ? '分 P 顺序'
+                      : '',
                   style: Theme.of(
                     context,
                   ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
@@ -1544,6 +1729,12 @@ class _LearningListPageState extends State<LearningListPage> {
                     checked: _newestFirst,
                     child: const Text('最近加入优先'),
                   ),
+                  if (!_newestFirst && !_selecting)
+                    PopupMenuItem<bool>(
+                      key: const Key('learning-list-edit-part-order'),
+                      onTap: _togglePartOrder,
+                      child: Text(_editingPartOrder ? '返回课程卡片' : '调整分 P 顺序'),
+                    ),
                 ],
                 icon: Icon(_newestFirst ? Icons.schedule : Icons.sort),
               ),
@@ -1560,7 +1751,9 @@ class _LearningListPageState extends State<LearningListPage> {
           ] else if (!_newestFirst && !_sortSaving) ...[
             Text(
               _canReorder
-                  ? '拖动右侧图标调整学习顺序；完成后会自动移到列表末尾。'
+                  ? _editingPartOrder
+                        ? '拖动右侧图标调整分 P 顺序。'
+                        : '拖动右侧图标调整课程顺序。'
                   : '筛选时不能拖拽，恢复全部后可调整顺序。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -1573,6 +1766,124 @@ class _LearningListPageState extends State<LearningListPage> {
         ],
       ),
     );
+  }
+
+  /// 在课程卡片和保留精确分 P 顺序的拖拽视图之间切换。
+  void _togglePartOrder() =>
+      setState(() => _editingPartOrder = !_editingPartOrder);
+
+  /// 将课程拖至另一个课程之前或之后，保留其余分 P 的原有相对顺序。
+  Future<void> _reorderCourses(
+    List<LearningCourseSummary> courses,
+    int from,
+    int to,
+  ) async {
+    if (!_canReorder ||
+        _reordering ||
+        _updatingStableId != null ||
+        from == to) {
+      return;
+    }
+    final fromBvid = courses[from].bvid;
+    final toBvid = courses[to].bvid;
+    final active = _activeEntries;
+    final moved = active.where((entry) => entry.bvid == fromBvid);
+    final rest = active.where((entry) => entry.bvid != fromBvid).toList();
+    final target = to < from
+        ? rest.indexWhere((entry) => entry.bvid == toBvid)
+        : rest.lastIndexWhere((entry) => entry.bvid == toBvid);
+    if (target < 0 || moved.isEmpty) return;
+    rest.insertAll(to < from ? target : target + 1, moved);
+    await _savePartOrder(rest);
+  }
+
+  /// 构建课程摘要及其分 P，单节课程把拖拽手柄保留在原分 P 行。
+  Widget _buildCourse(LearningCourseSummary course, {int? reorderIndex}) {
+    final entries = course.entries;
+    final expanded = !_collapsedCourses.contains(course.bvid);
+    final count = course.completedCount;
+    final singleHandle =
+        reorderIndex != null && expanded && entries.length == 1;
+    return CourseGroupCard(
+      key: Key('course-card-${course.bvid}'),
+      course: course,
+      expanded: expanded,
+      onToggle: () => setState(() {
+        if (expanded) {
+          _collapsedCourses.add(course.bvid);
+        } else {
+          _collapsedCourses.remove(course.bvid);
+        }
+      }),
+      onLongPress: expanded && entries.length == 1 && _canSelectTasks
+          ? () => _beginSelection(entries.first)
+          : null,
+      reorderHandle: reorderIndex != null && !singleHandle
+          ? ReorderableDragStartListener(
+              index: reorderIndex,
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Icon(Icons.drag_handle_rounded),
+              ),
+            )
+          : null,
+      parts: expanded
+          ? [
+              for (var i = 0; i < entries.length; i++) ...[
+                if (count != 0 &&
+                    count != entries.length &&
+                    i == entries.length - count)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                    child: Text(
+                      '已完成（$count）',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  )
+                else if (i != 0)
+                  Divider(height: 1, color: V7ThemeTokens.of(context).border),
+                Builder(
+                  key:
+                      entries.length > 1 &&
+                          entries[i].status != LearningListStatus.completed
+                      ? Key('reorder-learning-list-${entries[i].stableId}')
+                      : ValueKey(entries[i].stableId),
+                  builder: (context) => _buildEntryCard(
+                    context,
+                    entries[i],
+                    reorderIndex: singleHandle ? reorderIndex : null,
+                    insideCourse: true,
+                  ),
+                ),
+              ],
+            ]
+          : const [],
+    );
+  }
+
+  /// 先按分 P 筛选和排序，再按 BV 合并，课程顺序取首个可见分 P 的位置。
+  List<LearningCourseSummary> _visibleCourses(List<LearningListEntry> visible) {
+    final byBvid = {
+      for (final course in _learningListService.groupByCourse(visible))
+        course.bvid: course,
+    };
+    final ordered = [
+      for (final bvid in visible.map((entry) => entry.bvid).toSet())
+        byBvid[bvid]!,
+    ];
+    if (!_newestFirst) return ordered;
+    final dayKey = LearningListService.dayKeyFor(DateTime.now());
+    return [
+      for (final course in ordered)
+        if (course.totalCount == 1)
+          course
+        else
+          LearningCourseSummary(
+            entries: List.of(course.entries)
+              ..sort(_compareNewestWithCompletion),
+            dayKey: dayKey,
+          ),
+    ];
   }
 
   /// 创建已完成分区和搜索无结果提示，让完成任务与待学习任务视觉分隔。
@@ -1643,13 +1954,23 @@ class _LearningListPageState extends State<LearningListPage> {
   }
 
   /// 创建可下拉刷新、可拖拽未完成任务，并把已完成任务固定在末尾的列表主体。
-  Widget _buildBody() {
+  Widget _buildCoursesBody({required bool inSidebar}) {
     if (_loading && _entries.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
     final List<LearningListEntry> activeEntries = _activeEntries;
     final List<LearningListEntry> completedEntries = _completedEntries;
     final visible = [...activeEntries, ...completedEntries];
+    final showParts = _selecting || _editingPartOrder;
+    final courses = showParts
+        ? const <LearningCourseSummary>[]
+        : _visibleCourses(visible);
+    final activeCourses = courses
+        .where((course) => course.completedCount != course.totalCount)
+        .toList();
+    final completedCourses = courses.where(
+      (course) => course.completedCount == course.totalCount,
+    );
     return DragSelectionRegion(
       controller: _listController,
       itemCount: visible.length,
@@ -1667,32 +1988,228 @@ class _LearningListPageState extends State<LearningListPage> {
               : const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.only(bottom: 0),
           buildDefaultDragHandles: false,
-          header: _buildListHeader(),
-          footer: _buildListFooter(activeEntries.length, completedEntries),
-          itemCount: activeEntries.length,
-          // 只有未完成条目提供拖动手柄，完成条目固定在末尾分区。
-          itemBuilder: (BuildContext context, int index) => Padding(
-            key: Key('reorder-learning-list-${activeEntries[index].stableId}'),
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: _buildSelectableEntry(
-              activeEntries[index],
-              selectionIndex: index,
-              reorderIndex: _canReorder ? index : null,
-            ),
-          ),
-          // 重排回调将完整的未完成队列写回本机，避免局部排序。
-          onReorderItem: _reorderActiveEntries,
+          header: _buildListHeader(inSidebar: inSidebar),
+          footer: showParts || visible.isEmpty
+              ? _buildListFooter(activeEntries.length, completedEntries)
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (completedCourses.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            '已完成（${completedCourses.fold(0, (total, course) => total + course.completedCount)}）',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                        ),
+                      for (final course in completedCourses)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: _buildCourse(course),
+                        ),
+                    ],
+                  ),
+                ),
+          itemCount: showParts ? activeEntries.length : activeCourses.length,
+          itemBuilder: (context, index) {
+            final reorderIndex = _canReorder ? index : null;
+            final entry = showParts ? activeEntries[index] : null;
+            final course = showParts ? null : activeCourses[index];
+            final single =
+                entry ??
+                (course?.totalCount == 1 ? course!.entries.single : null);
+            return Padding(
+              key: Key(
+                single == null
+                    ? 'reorder-learning-course-${course!.bvid}'
+                    : 'reorder-learning-list-${single.stableId}',
+              ),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: entry == null
+                  ? _buildCourse(course!, reorderIndex: reorderIndex)
+                  : _buildSelectableEntry(
+                      entry,
+                      selectionIndex: index,
+                      reorderIndex: reorderIndex,
+                    ),
+            );
+          },
+          onReorderItem: showParts
+              ? _reorderActiveEntries
+              : (from, to) => _reorderCourses(activeCourses, from, to),
         ),
       ),
     );
   }
 
-  /// 创建标题、搜索和刷新入口，并把完整任务管理留在一个独立页面中。
+  /// 构建今日队列，播放和写操作沿用页面统一的忙碌状态。
+  Widget _buildTodayBody() {
+    if (_loading && !_todaySeeded) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_learningListService.readFailed && _entries.isEmpty) {
+      return const Center(child: Text('学习清单读取失败，原数据保留。请重试。'));
+    }
+    return TodayLearningView(
+      entries: _todayEntries,
+      busy:
+          _openingStableId != null ||
+          _updatingStableId != null ||
+          _folderBusy ||
+          _reordering,
+      onBrowseCourses: () => _selectView(LearningListViewMode.courses),
+      onRefresh: () => _reloadEntries(seedToday: true),
+      onStatusChanged: _changeStatus,
+      onWatch: _openEntry,
+      onFocus: (entry) => unawaited(_openEntry(entry, startFocus: true)),
+      onRemove: (entry) => unawaited(_changePlan(entry, null)),
+    );
+  }
+
+  /// 在移动端显示顶部双分段，并给收藏和缓存保留独立路由。
+  Widget _buildCompactNavigation() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    child: Row(
+      children: [
+        Expanded(
+          child: SegmentedButton<LearningListViewMode>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: LearningListViewMode.today,
+                label: Text(
+                  '今日待学',
+                  key: Key('learning-view-today'),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              ButtonSegment(
+                value: LearningListViewMode.courses,
+                label: Text(
+                  '全部课程',
+                  key: Key('learning-view-courses'),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+            selected: {_viewMode},
+            onSelectionChanged: (selection) => _selectView(selection.single),
+          ),
+        ),
+        PopupMenuButton<bool>(
+          tooltip: '资料库入口',
+          onSelected: _openLibraryPage,
+          itemBuilder: (_) => const [
+            PopupMenuItem(value: true, child: Text('软件收藏夹')),
+            PopupMenuItem(value: false, child: Text('离线缓存')),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  /// 在宽屏的左栏承载视图导航、学科归档和导航项的水波纹。
+  Widget _buildSidebar(V7ThemeTokens tokens) => SizedBox(
+    width: 224,
+    child: Material(
+      color: tokens.railBg,
+      child: ListView(
+        key: const Key('learning-library-sidebar'),
+        primary: false,
+        padding: const EdgeInsets.all(12),
+        children: [
+          for (final (mode, label, icon) in const [
+            (LearningListViewMode.today, '今日待学', Icons.today_outlined),
+            (LearningListViewMode.courses, '全部课程', Icons.layers_outlined),
+          ])
+            ListTile(
+              key: Key('learning-view-${mode.name}'),
+              leading: Icon(icon),
+              title: Text(label),
+              selected: _viewMode == mode,
+              selectedColor: tokens.accentText,
+              selectedTileColor: tokens.accentSoft,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+              onTap: () => _selectView(mode),
+            ),
+          ListTile(
+            key: const Key('learning-library-favorites'),
+            leading: const Icon(Icons.bookmark_border),
+            title: const Text('软件收藏夹'),
+            onTap: () => _openLibraryPage(true),
+          ),
+          ListTile(
+            key: const Key('learning-library-offline'),
+            leading: const Icon(Icons.download_outlined),
+            title: const Text('离线缓存'),
+            onTap: () => _openLibraryPage(false),
+          ),
+          Divider(color: tokens.border),
+          _buildFolderHeader(inSidebar: true),
+        ],
+      ),
+    ),
+  );
+
+  /// 打开真实的软件收藏夹或离线缓存路由，返回时仍停留原清单视图。
+  void _openLibraryPage(bool favorites) {
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => favorites
+              ? const AppFavoriteFoldersPage()
+              : const OfflineVideosPage(),
+        ),
+      ),
+    );
+  }
+
+  /// 按页面实际可用宽度排列双栏或手机布局。
+  Widget _buildLayout(V7ThemeTokens tokens) => AdaptivePageFrame(
+    maxWidth: 1180,
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 900;
+        final content = _viewMode == LearningListViewMode.today
+            ? _buildTodayBody()
+            : _buildCoursesBody(inSidebar: wide);
+        return SafeArea(
+          top: false,
+          child: wide
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildSidebar(tokens),
+                    Expanded(child: content),
+                  ],
+                )
+              : Column(
+                  children: [
+                    _buildCompactNavigation(),
+                    Expanded(child: content),
+                  ],
+                ),
+        );
+      },
+    ),
+  );
+
+  /// 创建清单页顶栏，嵌入主框架时由全局导航处理返回路径。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
+    final inCourses = _viewMode == LearningListViewMode.courses;
+    final layout = _buildLayout(tokens);
     return Scaffold(
+      backgroundColor: tokens.bg,
       appBar: AppBar(
-        title: _searching
+        backgroundColor: tokens.bg,
+        automaticallyImplyLeading: !widget.embeddedInShell,
+        title: inCourses && _searching
             ? TextField(
                 key: const Key('learning-list-search-field'),
                 controller: _searchController,
@@ -1710,33 +2227,50 @@ class _LearningListPageState extends State<LearningListPage> {
               )
             : Text(_selecting ? '已选 ${_selected.length}' : '学习清单'),
         actions: <Widget>[
-          IconButton(
-            tooltip: _selecting ? '结束多选' : '多选管理',
-            icon: Icon(_selecting ? Icons.close : Icons.checklist),
-            onPressed: () => setState(() {
-              _selecting = !_selecting;
-              _clearSelection();
-            }),
-          ),
-          IconButton(
-            key: const Key('search-learning-list'),
-            // 搜索按钮函数在标题和本机搜索输入框之间切换，不读取网络数据。
-            onPressed: _searching ? _closeSearch : _openSearch,
-            icon: Icon(_searching ? Icons.close_rounded : Icons.search_rounded),
-            tooltip: _searching ? '关闭搜索' : '搜索学习清单',
-          ),
+          if (inCourses)
+            IconButton(
+              tooltip: _selecting ? '结束多选' : '多选管理',
+              icon: Icon(_selecting ? Icons.close : Icons.checklist),
+              onPressed: () => setState(() {
+                _selecting = !_selecting;
+                _clearSelection();
+              }),
+            ),
+          if (inCourses)
+            IconButton(
+              key: const Key('search-learning-list'),
+              // 搜索按钮函数在标题和本机搜索输入框之间切换，不读取网络数据。
+              onPressed: _searching ? _closeSearch : _openSearch,
+              icon: Icon(
+                _searching ? Icons.close_rounded : Icons.search_rounded,
+              ),
+              tooltip: _searching ? '关闭搜索' : '搜索学习清单',
+            ),
           IconButton(
             key: const Key('reload-learning-list'),
             // 刷新按钮函数重新读取本机数据，不会访问网络。
             onPressed: _loading || _reordering
                 ? null
-                : () => unawaited(_reloadEntries()),
+                : () => unawaited(_reloadEntries(seedToday: !inCourses)),
             icon: const Icon(Icons.refresh_rounded),
             tooltip: '刷新学习清单',
           ),
+          if (widget.onOpenNavigation != null &&
+              MediaQuery.sizeOf(context).width < 900)
+            IconButton(
+              key: const Key('mobile-library-avatar-btn'),
+              tooltip: '打开导航',
+              onPressed: widget.onOpenNavigation,
+              icon: const Icon(Icons.account_circle_outlined),
+            ),
         ],
       ),
-      body: AdaptivePageFrame(maxWidth: 1180, child: _buildBody()),
+      body: _hasVisualPreferencesScope
+          ? layout
+          : VisualPreferencesScope(
+              controller: _localVisualPreferences!,
+              child: layout,
+            ),
     );
   }
 }

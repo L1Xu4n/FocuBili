@@ -111,9 +111,7 @@ class _AndroidPermissionManagementPageState
               ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 8),
-            const Text(
-              '这里集中提供申请、检查、取消入口和用途说明。原有功能内的权限入口仍然保留；取消权限需要在 Android 系统设置中由你确认。',
-            ),
+            const Text('集中查看与管理应用所需权限；取消权限需在系统设置中操作。'),
             const SizedBox(height: 12),
             FilledButton.icon(
               key: const Key('refresh-android-permissions'),
@@ -200,7 +198,7 @@ class _AndroidPermissionManagementPageState
             ? '系统正在限制后台运行'
             : '建议设为无限制',
         granted: batteryProtected,
-        description: '避免省电策略延迟或阻止闹钟接收器。不同品牌的选项名称可能是“无限制”或“不优化”。',
+        description: '避免省电策略延迟提醒，建议设为“无限制”或“不优化”。',
         primaryLabel: batteryProtected ? null : '去设置',
         // 电量设置函数打开应用详情，由用户选择无限制后台运行。
         onPrimary: batteryProtected
@@ -220,8 +218,8 @@ class _AndroidPermissionManagementPageState
         status: overview.requiresAutostartGuide ? '需要在系统页手动确认' : '由系统自动管理',
         granted: !overview.requiresAutostartGuide,
         description: overview.requiresAutostartGuide
-            ? '${overview.manufacturer.isEmpty ? '当前厂商' : overview.manufacturer} 系统不提供自启动状态查询接口。请确认焦点哔哩已开启“后台自启动”，小米/HyperOS 划掉后台后尤其需要。'
-            : '标准 Android 通常不需要单独的自启动开关；如果厂商系统提供该选项，也可从应用详情管理。',
+            ? '请确认已开启“后台自启动”，小米/HyperOS 划掉后台后需开启此项以保证提醒触发。'
+            : '标准 Android 通常无需单独设置，如需调整可在应用详情中管理。',
         primaryLabel: '打开设置',
         // 自启动管理函数优先直达小米安全中心，入口缺失时回退应用详情。
         onPrimary: () => _openSystemSettings(

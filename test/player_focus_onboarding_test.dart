@@ -86,7 +86,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Windows 系统专注需要手动启动'), findsOneWidget);
-    expect(find.textContaining('微软单独授权'), findsOneWidget);
+    expect(find.textContaining('Windows“时钟”手动启动'), findsOneWidget);
     expect(find.text('专注时可以自动开启勿扰'), findsNothing);
   });
 }

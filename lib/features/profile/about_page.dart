@@ -5,11 +5,28 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/layout/adaptive_page_frame.dart';
 import '../../core/router/app_router.dart';
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/settings_icon_slot.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../services/app_update_service.dart';
 import '../../core/build_metadata.g.dart';
 
 /// 打开外部链接的可注入函数类型，组件测试用它避免真的离开 App。
 typedef ExternalUrlLauncher = Future<bool> Function(Uri uri);
+
+final _numberedBetaVersion = RegExp(
+  r'^((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))'
+  r'-beta\.([1-9][0-9]*)(?:\+([1-9][0-9]*))?$',
+);
+
+/// Formats an official numbered Beta for display while leaving versions intact.
+String formatAboutVersionLabel(String rawVersion) {
+  final beta = _numberedBetaVersion.firstMatch(rawVersion);
+  if (beta == null || beta.end != rawVersion.length) return '版本 $rawVersion';
+  final build = beta[3];
+  final buildLabel = build == null ? '' : ' · 构建 $build';
+  return '版本 v${beta[1]} 测试版（Beta ${beta[2]}$buildLabel）';
+}
 
 /// 展示项目来源、QQ 群、负责人、安装版本和 GitHub Release 更新状态。
 class AboutPage extends StatefulWidget {
@@ -58,6 +75,7 @@ class _AboutPageState extends State<AboutPage> {
     }
   }
 
+  /// Hides the update badge after the controller saves the ignored version.
   Future<void> _ignoreUpdate() async {
     try {
       await _controller!.ignoreCurrentUpdate();
@@ -70,6 +88,7 @@ class _AboutPageState extends State<AboutPage> {
     }
   }
 
+  /// Requests an immediate update check and displays preference write errors.
   Future<void> _checkUpdate() async {
     try {
       await _controller!.checkNow();
@@ -101,6 +120,11 @@ class _AboutPageState extends State<AboutPage> {
 
   /// 把内部更新状态转换成面向普通用户的中文说明。
   String _statusText(AppUpdateResult result) {
+    if (result.status == AppUpdateStatus.available &&
+        result.hasNewStableRelease &&
+        result.latestVersion == result.availableStableVersion) {
+      return '发现新的正式版 ${result.availableStableVersion}';
+    }
     return switch (result.status) {
       AppUpdateStatus.idle => '尚未检查更新',
       AppUpdateStatus.disabled => '已关闭启动时检查更新',
@@ -143,17 +167,23 @@ class _AboutPageState extends State<AboutPage> {
   /// 绘制应用信息、项目链接和更新检查卡片。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
     final AppUpdateController controller = _controller!;
     final AppUpdateResult result = controller.result;
     final AppUpdateResult? update = controller.availableUpdate;
     return Scaffold(
-      appBar: AppBar(title: const Text('关于')),
+      backgroundColor: tokens.bg,
+      appBar: AppBar(
+        backgroundColor: tokens.bg,
+        foregroundColor: tokens.text,
+        title: const Text('关于'),
+      ),
       body: AdaptivePageFrame(
         maxWidth: 900,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
           children: <Widget>[
-            Card(
+            V7CeramicCard(
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Column(
@@ -176,8 +206,9 @@ class _AboutPageState extends State<AboutPage> {
                     Text(
                       result.currentVersion.isEmpty
                           ? '版本信息读取中…'
-                          : '版本 ${result.currentVersion}',
+                          : formatAboutVersionLabel(result.currentVersion),
                       key: const Key('about-version'),
+                      textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodyLarge,
                     ),
                     const SizedBox(height: 8),
@@ -197,11 +228,12 @@ class _AboutPageState extends State<AboutPage> {
               ),
             ),
             const SizedBox(height: 12),
-            Card(
+            _buildProjectLinksCard(
+              tokens,
               child: Column(
                 children: <Widget>[
                   ListTile(
-                    leading: const Icon(Icons.code_rounded),
+                    leading: const SettingsIconSlot(icon: Icons.code_rounded),
                     title: const Text('项目地址'),
                     subtitle: const Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -215,7 +247,9 @@ class _AboutPageState extends State<AboutPage> {
                   ),
                   const Divider(height: 1, indent: 56),
                   ListTile(
-                    leading: const Icon(Icons.person_outline_rounded),
+                    leading: const SettingsIconSlot(
+                      icon: Icons.person_outline_rounded,
+                    ),
                     title: const Text('项目负责人'),
                     subtitle: const Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,7 +261,7 @@ class _AboutPageState extends State<AboutPage> {
                   const Divider(height: 1, indent: 56),
                   ListTile(
                     key: const Key('open-project-qq-group'),
-                    leading: const Icon(Icons.groups_rounded),
+                    leading: const SettingsIconSlot(icon: Icons.groups_rounded),
                     title: const Text('项目QQ群'),
                     subtitle: const Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,7 +280,9 @@ class _AboutPageState extends State<AboutPage> {
                   const Divider(height: 1, indent: 56),
                   ListTile(
                     key: const Key('open-support-focubili'),
-                    leading: const Icon(Icons.monetization_on_outlined),
+                    leading: const SettingsIconSlot(
+                      icon: Icons.monetization_on_outlined,
+                    ),
                     title: const Text('支持焦点哔哩'),
                     subtitle: const Text('给焦点哔哩的宣传视频投个币吧~'),
                     trailing: const Icon(Icons.open_in_new_rounded),
@@ -256,10 +292,12 @@ class _AboutPageState extends State<AboutPage> {
               ),
             ),
             const SizedBox(height: 12),
-            Card(
+            V7CeramicCard(
               child: ListTile(
                 key: const Key('open-problem-diagnostics'),
-                leading: const Icon(Icons.bug_report_outlined),
+                leading: const SettingsIconSlot(
+                  icon: Icons.bug_report_outlined,
+                ),
                 title: const Text('问题诊断'),
                 subtitle: const Text('查看最近错误并复制脱敏诊断信息'),
                 trailing: const Icon(Icons.chevron_right_rounded),
@@ -270,10 +308,7 @@ class _AboutPageState extends State<AboutPage> {
               ),
             ),
             const SizedBox(height: 12),
-            Card(
-              color: update != null
-                  ? Theme.of(context).colorScheme.errorContainer
-                  : null,
+            V7CeramicCard(
               child: Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(
@@ -281,8 +316,8 @@ class _AboutPageState extends State<AboutPage> {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Icon(
-                          update != null
+                        SettingsIconSlot(
+                          icon: update != null
                               ? Icons.system_update_alt_rounded
                               : Icons.update_rounded,
                         ),
@@ -303,6 +338,12 @@ class _AboutPageState extends State<AboutPage> {
                       _statusText(result),
                       key: const Key('about-update-status'),
                     ),
+                    if (controller.isPreviewBuild &&
+                        update != null &&
+                        update.hasNewStableRelease) ...<Widget>[
+                      const SizedBox(height: 12),
+                      _buildNewStableBanner(context, tokens, update),
+                    ],
                     if (update != null &&
                         update.releaseHighlights.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 12),
@@ -311,7 +352,7 @@ class _AboutPageState extends State<AboutPage> {
                     if (controller.updateIgnored) ...<Widget>[
                       const SizedBox(height: 8),
                       Text(
-                        '已忽略 ${update!.latestVersion} 的主界面红点，仍可下载。主动检查更新会取消忽略。',
+                        '已忽略 ${update!.latestVersion} 的更新提示，主动检查更新将重新提醒。',
                         key: const Key('about-update-ignored'),
                       ),
                     ] else if (update != null &&
@@ -378,6 +419,90 @@ class _AboutPageState extends State<AboutPage> {
     );
   }
 
+  /// 预览版检测到不低于自身主版本号的新正式版时，展示引导切换到正式版的提示卡片。
+  Widget _buildNewStableBanner(
+    BuildContext context,
+    V7ThemeTokens tokens,
+    AppUpdateResult update,
+  ) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    final String stableVersion = update.availableStableVersion!;
+    final bool hasSeparateStableAction = update.latestVersion != stableVersion;
+    return Container(
+      key: const Key('about-new-stable-banner'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.verified_rounded, size: 18, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '已有新的正式版 v$stableVersion',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '建议前往 Release 页面下载正式版。',
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: tokens.textSecondary),
+          ),
+          if (hasSeparateStableAction) ...<Widget>[
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const Key('open-stable-release-page'),
+                onPressed: () => _open(
+                  update.availableStableReleaseUrl ??
+                      AppUpdateService.releasesUri,
+                  failureMessage: '无法打开正式版 Release 页面。',
+                ),
+                icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                label: const Text('查看正式版 Release'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Gives the shared project Card the same ceramic outline and shadow.
+  Widget _buildProjectLinksCard(V7ThemeTokens tokens, {required Widget child}) {
+    final radius = BorderRadius.circular(16);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Card(
+        color: tokens.surface,
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: tokens.border),
+        ),
+        child: child,
+      ),
+    );
+  }
+
   /// 页面销毁时解除监听，避免已关闭页面继续接收更新通知。
   @override
   void dispose() {
@@ -398,7 +523,7 @@ class _UpdateDot extends StatelessWidget {
       width: 9,
       height: 9,
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.error,
+        color: V7ThemeTokens.of(context).danger,
         shape: BoxShape.circle,
       ),
     );

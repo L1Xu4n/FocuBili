@@ -62,12 +62,15 @@ extension _PlayerCollectionView on _PlayerPageState {
     final bool opening = _openingCollectionBvid == entry.bvid;
     final bool adding = _addingLearningBvid == entry.bvid;
     final WatchHistoryEntry? watchHistory = _watchHistoryByBvid[entry.bvid];
-    final ColorScheme colors = Theme.of(context).colorScheme;
+    final tokens = V7ThemeTokens.of(context);
     return Material(
       color: current
-          ? colors.primaryContainer.withValues(alpha: 0.32)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
+          ? Color.alphaBlend(tokens.accentSoft, tokens.surface)
+          : tokens.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: current ? tokens.accentBorder : tokens.border),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: Key('collection-preview-${entry.bvid}'),
@@ -76,130 +79,131 @@ extension _PlayerCollectionView on _PlayerPageState {
             ? null
             : () => unawaited(_openCollectionVideo(entry)),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
+          padding: const EdgeInsets.all(6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Stack(
-                  children: <Widget>[
-                    _buildDetailImage(
-                      entry.thumbnailUrl,
-                      width: 156,
-                      height: 88,
-                      fit: BoxFit.cover,
-                      placeholderIcon: Icons.video_library_outlined,
-                    ),
-                    if (watchHistory != null && !current)
-                      Positioned(
-                        left: 5,
-                        top: 5,
-                        child: WatchHistoryBadge(
-                          entry: watchHistory,
-                          showPosition: false,
-                        ),
-                      ),
-                    Positioned(
-                      right: 5,
-                      bottom: 5,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 2,
-                          ),
-                          child: Text(
-                            _formatCollectionDuration(entry.duration),
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (current)
-                      const Positioned.fill(
-                        child: ColoredBox(
-                          color: Colors.black45,
-                          child: Center(
-                            child: Text(
-                              '正在播放',
-                              style: TextStyle(color: Colors.white),
-                            ),
-                          ),
-                        ),
-                      )
-                    else if (opening)
-                      const Positioned.fill(
-                        child: ColoredBox(
-                          color: Colors.black38,
-                          child: Center(
-                            child: CircularProgressIndicator(
-                              color: Colors.white,
-                              strokeWidth: 2,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: SizedBox(
-                  height: 88,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+              Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: Stack(
                     children: <Widget>[
-                      _PartTitleMarquee(
-                        key: Key('collection-title-${entry.bvid}'),
-                        text: entry.title,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          height: 1.25,
+                      _buildDetailImage(
+                        entry.thumbnailUrl,
+                        width: 156,
+                        height: 88,
+                        fit: BoxFit.cover,
+                        placeholderIcon: Icons.video_library_outlined,
+                      ),
+                      if (watchHistory != null && !current)
+                        Positioned(
+                          left: 5,
+                          top: 5,
+                          child: WatchHistoryBadge(
+                            entry: watchHistory,
+                            showPosition: false,
+                          ),
+                        ),
+                      Positioned(
+                        right: 5,
+                        bottom: 5,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              _formatCollectionDuration(entry.duration),
+                              style: _playerTimeStyle(
+                                const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _formatCollectionPublishedDate(entry.publishedAt),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const Spacer(),
-                      Row(
-                        children: <Widget>[
-                          Icon(
-                            Icons.play_circle_outline_rounded,
-                            size: 15,
-                            color: colors.onSurfaceVariant,
+                      if (current)
+                        Positioned(
+                          left: 6,
+                          top: 6,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: tokens.buttonFill,
+                              shape: const StadiumBorder(),
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              child: Text(
+                                '正在播放',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
                           ),
-                          const SizedBox(width: 3),
-                          Text(
-                            _formatCount(entry.stats.viewCount),
-                            style: Theme.of(context).textTheme.bodySmall,
+                        )
+                      else if (opening)
+                        const Positioned.fill(
+                          child: ColoredBox(
+                            color: Colors.black38,
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                                strokeWidth: 2,
+                              ),
+                            ),
                           ),
-                          const SizedBox(width: 12),
-                          Icon(
-                            Icons.subtitles_outlined,
-                            size: 15,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            _formatCount(entry.stats.danmakuCount),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
+                        ),
                     ],
                   ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    _PartTitleMarquee(
+                      key: Key('collection-title-${entry.bvid}'),
+                      text: entry.title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatCollectionPublishedDate(entry.publishedAt),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const Spacer(),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        _DetailMeta(
+                          icon: Icons.play_circle_outline_rounded,
+                          text: _formatCount(entry.stats.viewCount),
+                        ),
+                        _DetailMeta(
+                          icon: Icons.subtitles_outlined,
+                          text: _formatCount(entry.stats.danmakuCount),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 4),
@@ -237,9 +241,7 @@ extension _PlayerCollectionView on _PlayerPageState {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Card(
-          margin: EdgeInsets.zero,
-          clipBehavior: Clip.antiAlias,
+        V7CeramicCard(
           child: InkWell(
             key: const Key('video-collection-card'),
             // 合集头部点击函数打开完整合集选择面板。
@@ -262,6 +264,7 @@ extension _PlayerCollectionView on _PlayerPageState {
                     currentIndex >= 0
                         ? '${currentIndex + 1}/${collection.totalCount}'
                         : '${collection.totalCount}支',
+                    style: _playerTimeStyle(const TextStyle(fontSize: 12)),
                   ),
                   const SizedBox(width: 4),
                   const Icon(Icons.chevron_right_rounded),
@@ -272,7 +275,13 @@ extension _PlayerCollectionView on _PlayerPageState {
         ),
         const SizedBox(height: 10),
         SizedBox(
-          height: 100,
+          height:
+              100 +
+              (MediaQuery.textScalerOf(context).scale(12) - 12).clamp(
+                    0.0,
+                    double.infinity,
+                  ) *
+                  8,
           child: HorizontalMouseScroll(
             child: ListView.separated(
               scrollCacheExtent: const ScrollCacheExtent.pixels(680),
@@ -306,9 +315,7 @@ extension _PlayerCollectionView on _PlayerPageState {
             ),
           ]
         : _activeVideo.authors;
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
+    return V7CeramicCard(
       child: Column(
         key: const Key('video-owner-card'),
         children: <Widget>[
@@ -415,25 +422,30 @@ extension _PlayerCollectionView on _PlayerPageState {
                   : showOfflineAction
                   ? 2
                   : 1;
-              return Column(
-                spacing: 4,
-                children: [
-                  for (var first = 0; first < actions.length; first += columns)
-                    Row(
-                      spacing: 8,
-                      children: [
-                        for (final action in actions.skip(first).take(columns))
-                          Expanded(child: action),
-                      ],
-                    ),
-                ],
+              return V7CeramicCard(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Column(
+                  spacing: 4,
+                  children: [
+                    for (
+                      var first = 0;
+                      first < actions.length;
+                      first += columns
+                    )
+                      Row(
+                        spacing: 8,
+                        children: [
+                          for (final action
+                              in actions.skip(first).take(columns))
+                            Expanded(child: action),
+                        ],
+                      ),
+                  ],
+                ),
               );
             },
           ),
-          Divider(
-            height: 16,
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
+          const SizedBox(height: 8),
           _buildVideoDescription(),
           if (_activeVideo.parts.length > 1) ...<Widget>[
             const SizedBox(height: 18),

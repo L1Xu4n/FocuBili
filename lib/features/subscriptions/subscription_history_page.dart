@@ -157,7 +157,7 @@ class _SubscriptionHistoryPageState extends State<SubscriptionHistoryPage> {
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       const SizedBox(height: 8),
-                      const Text('历史单独保存，不增加新更新未读或系统通知。返回页面后仍可在前台导入；离开应用会暂停。'),
+                      const Text('历史内容单独保存，不计入未读与通知；离开应用会暂停导入。'),
                       const SizedBox(height: 12),
                       Text(state),
                       if (job != null)
@@ -237,7 +237,7 @@ class _SubscriptionHistoryPageState extends State<SubscriptionHistoryPage> {
                         ],
                       ),
                       if (job == null)
-                        const Text('全部导入可能需要较多请求；接口受限时会保留已保存内容并停止。'),
+                        const Text('全部导入耗时较长，接口受限时会自动暂停并保留已导入内容。'),
                     ],
                   ),
                 ),
