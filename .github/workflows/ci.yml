@@ -163,7 +163,18 @@ jobs:
       - name: Build Windows debug application
         run: |
           dart tool/write_build_metadata.dart
-          flutter build windows --debug --no-pub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # media_kit deletes and fetches an invalid archive on the next configure.
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            flutter build windows --debug --no-pub 2>&1 | Tee-Object -Variable buildOutput
+            $buildExitCode = $LASTEXITCODE
+            if ($buildExitCode -eq 0) { break }
+            if ($attempt -eq 4 -or ($buildOutput -join "`n") -notmatch '(?:ANGLE|mpv-dev-[^\s/]+)\.7z\s+Integrity check failed') {
+              exit $buildExitCode
+            }
+            Write-Warning "media_kit archive failed verification; retrying Windows build ($attempt/3)."
+            Start-Sleep -Seconds (5 * $attempt)
+          }
 
       - name: Upload Windows debug build
         uses: actions/upload-artifact@v4
