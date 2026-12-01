@@ -181,7 +181,7 @@ extension _PlayerDetailsView on _PlayerPageState {
           ..addAll(followingStates);
       });
     } on Object {
-      // 保留当前状态，离线后尚未读到账号状态时继续锁定互动。
+      // 保留当前状态，首次完整读取成功前继续锁定互动。
     } finally {
       // 切换账号后仍要释放本次读取，已开始的新读取自行释放。
       if (mounted && revision == _interactionLoadRevision) {
@@ -751,9 +751,24 @@ extension _PlayerDetailsView on _PlayerPageState {
     );
   }
 
+  /// 根据播放源和读取进度，说明账号互动暂时锁定的原因。
+  String? get _videoInteractionHint {
+    if (_playingOffline) return '离线播放期间暂不加载账号互动状态，切回在线播放后可操作。';
+    if (!_interactionNeedsOnlineRefresh) return null;
+    if (!_hasCurrentOnlineMetadata) {
+      if (_playbackSnapshot.phase == PlaybackPhase.error && !_isRetrying) {
+        return '在线播放源打开失败，暂无法读取账号互动状态。';
+      }
+      return '在线播放源打开后将读取账号互动状态。';
+    }
+    if (_readingInteractionState) return '正在读取账号互动状态…';
+    return '账号互动状态暂不可用。请确认已登录 B 站后重试。';
+  }
+
   /// 创建标题、播放统计、简介和 BV 编号信息区，不显示评论或发弹幕入口。
   Widget _buildVideoDescription() {
     final VideoStats stats = _activeVideo.stats;
+    final interactionHint = _videoInteractionHint;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -863,7 +878,7 @@ extension _PlayerDetailsView on _PlayerPageState {
               _buildReadOnlyStat(Icons.share_outlined, '分享', stats.shareCount),
             ],
           ),
-          if (_playingOffline || _interactionNeedsOnlineRefresh)
+          if (interactionHint != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Wrap(
@@ -871,11 +886,7 @@ extension _PlayerDetailsView on _PlayerPageState {
                 spacing: 8,
                 children: <Widget>[
                   Text(
-                    _playingOffline
-                        ? '离线播放期间暂不加载账号互动状态，切回在线播放后可操作。'
-                        : _readingInteractionState
-                        ? '正在读取账号互动状态…'
-                        : '账号互动状态暂不可用。',
+                    interactionHint,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),

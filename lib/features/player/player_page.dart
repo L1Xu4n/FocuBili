@@ -270,19 +270,23 @@ class _PlayerPageState extends State<PlayerPage>
   bool _readingInteractionState = false;
   bool _interactionNeedsOnlineRefresh = false;
 
-  /// 供详情与作者卡锁定互动，离线清空的状态需等在线播放重新读取。
+  /// 供详情与作者卡锁定互动，新稿件和离线清空的状态需先完整读取。
   bool get _interactionLoading =>
       _playingOffline ||
       _interactionNeedsOnlineRefresh ||
       _readingInteractionState;
 
-  /// 当前分 P 已打开在线源、互动仍被锁定且没有在途读取时才可重试。
-  bool get _canRetryVideoInteractionState =>
+  /// 判断当前分 P 是否已打开在线源，可以读取该稿件的互动状态。
+  bool get _hasCurrentOnlineMetadata =>
       !_playingOffline &&
-      _interactionNeedsOnlineRefresh &&
-      !_readingInteractionState &&
       _onlineMetadataPart ==
           (_activeVideo.bvid, _activeVideo.aid, _currentPart.cid);
+
+  /// 当前分 P 已打开在线源、互动仍被锁定且没有在途读取时才可重试。
+  bool get _canRetryVideoInteractionState =>
+      _hasCurrentOnlineMetadata &&
+      _interactionNeedsOnlineRefresh &&
+      !_readingInteractionState;
 
   /// 重新核对入口条件，防止连续点击或旧回调重复发起读取。
   void _retryVideoInteractionState() {
@@ -335,7 +339,7 @@ class _PlayerPageState extends State<PlayerPage>
     _readingInteractionState = false;
     if (keepVideoState) return;
     _interactionNeedsOnlineRefresh =
-        _playingOffline && !_activeVideo.isCourse && _activeVideo.aid > 0;
+        !_activeVideo.isCourse && _activeVideo.aid > 0;
     _interactionState = const BilibiliInteractionState();
     _authorFollowingStates.clear();
     _likeCountDelta = 0;
@@ -493,6 +497,7 @@ class _PlayerPageState extends State<PlayerPage>
     CacheLifecycle.subtitles.addListener(_invalidateSubtitleSession);
     _activeVideo = widget.video;
     _currentPart = _activeVideo.initialPart;
+    _resetOnlineInteractionState();
     _notePartCid = _currentPart.cid;
     _playbackService = widget.playbackService ?? createDefaultPlaybackService();
     _watchHistoryService = widget.watchHistoryService ?? WatchHistoryService();
@@ -655,13 +660,14 @@ class _PlayerPageState extends State<PlayerPage>
     super.dispose();
   }
 
+  /// 构建播放器，并拦住处于互动锁定状态的关注按钮点击。
   @override
   Widget build(BuildContext context) {
     _refreshPlayerTools();
     final buttonStyle = TextButtonTheme.of(context).style;
     return TextButtonTheme(
       data: TextButtonThemeData(
-        style: _playingOffline || _interactionNeedsOnlineRefresh
+        style: _interactionLoading
             ? (buttonStyle ?? const ButtonStyle()).copyWith(
                 backgroundBuilder: _guardDisabledFollowTap,
               )

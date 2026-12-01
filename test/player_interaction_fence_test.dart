@@ -83,13 +83,15 @@ const _selected = BilibiliInteractionState(
 );
 
 class _Playback extends AbPlayback {
+  final openingA = Completer<void>();
+  Completer<void>? openA;
   final openingB = Completer<void>();
   final openB = Completer<void>();
   bool failFirstBranch = false;
   Completer<void>? branchRetry;
   final branchAttempts = <int>[];
 
-  /// 让 B 的打开独立于 A 的网络回填，测试可精确控制成功或失败的时点。
+  /// 按测试需要暂停打开视频或分支，精确控制源就绪和失败的时点。
   @override
   Future<void> openVideo(
     VideoPreview video, {
@@ -107,6 +109,11 @@ class _Playback extends AbPlayback {
       await branchRetry?.future;
       // 被后来导航取代的后端请求不再发送快照。
       if (branchRetry != null && currentCid != _videoA.cid) return;
+    }
+    final pendingA = openA;
+    if (video.bvid == _videoA.bvid && pendingA != null) {
+      openingA.complete();
+      await pendingA.future;
     }
     if (video.bvid == _videoB.bvid) {
       openingB.complete();
@@ -143,7 +150,7 @@ class _VideoDetails extends BilibiliVideoInfoService {
   }
 }
 
-class _Interactions extends BilibiliInteractionService {
+class _Interactions extends _Writes {
   final requests = <(String, int, int)>[];
   final stateA = Completer<BilibiliInteractionState>();
   final stateB = Completer<BilibiliInteractionState>();
@@ -205,6 +212,7 @@ class _Story extends EmptyPlayerEnhancementService {
 
 class _Writes extends BilibiliInteractionService {
   final writes = <(String, int)>[];
+  final likes = <(int, bool)>[];
   final write = Completer<void>();
   final refresh = Completer<BilibiliInteractionState>();
   final earlierRead = Completer<BilibiliInteractionState>();
@@ -234,10 +242,12 @@ class _Writes extends BilibiliInteractionService {
   Future<void> addCoin({required int aid, int multiply = 1}) =>
       _record('coin', aid);
 
-  /// 记录稿件点赞。
+  /// 记录稿件点赞的目标和提交方向。
   @override
-  Future<void> setLiked({required int aid, required bool liked}) =>
-      _record('like', aid);
+  Future<void> setLiked({required int aid, required bool liked}) {
+    likes.add((aid, liked));
+    return _record('like', aid);
+  }
 
   /// 记录指定作者的关注。
   @override
@@ -295,7 +305,7 @@ class _VerifiedInteractionAuth extends BilibiliAuthService {
   Future<String> readCookieHeader() async => _cookie;
 }
 
-/// 从播放器页面打开真实控件，服务只替换网络、媒体和离线库。
+/// 从播放器页面打开真实控件，测试可选择停在源打开完成前。
 Future<void> _mountPlayer(
   WidgetTester tester,
   _Playback playback, {
@@ -305,6 +315,7 @@ Future<void> _mountPlayer(
   BilibiliService? details,
   int? partCid,
   bool forceOffline = false,
+  bool settle = true,
 }) async {
   final service =
       interactions ??
@@ -327,7 +338,11 @@ Future<void> _mountPlayer(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
 }
 
 /// 使用竖屏播放画面展示初始剧情选项。
@@ -358,8 +373,12 @@ PlayerEnhancementMetadata _chapter(String title) => PlayerEnhancementMetadata(
   chapters: [VideoChapter(title: title, start: Duration.zero, end: _duration)],
 );
 
-/// 通过四个实际按钮验证选中状态，并核对忙碌状态已结束。
-void _expectInteractions(WidgetTester tester, {required bool selected}) {
+/// 通过四个实际按钮验证选中和锁定状态。
+void _expectInteractions(
+  WidgetTester tester, {
+  required bool selected,
+  bool locked = false,
+}) {
   final labels = {
     'video-like-button': selected ? '已点赞' : '点赞',
     'video-coin-button': selected ? '已投币' : '投币',
@@ -375,19 +394,90 @@ void _expectInteractions(WidgetTester tester, {required bool selected}) {
     // 测试数据投满两枚后，只有投币按钮应禁用。
     expect(
       tester.widget<TextButton>(button).onPressed,
-      selected && entry.key == 'video-coin-button' ? isNull : isNotNull,
+      locked || (selected && entry.key == 'video-coin-button')
+          ? isNull
+          : isNotNull,
     );
   }
 }
 
-/// 从实际合集入口复现旧请求在新播放源尚未打开或已经失败时回填。
+/// 点击被锁定的详情按钮，验证没有请求、弹窗或作者页跳转。
+Future<void> _tapLockedInteractions(
+  WidgetTester tester,
+  _Interactions interactions,
+) async {
+  for (final key in [
+    'video-like-button',
+    'video-coin-button',
+    'video-favorite-button',
+    'video-owner-follow-button',
+  ]) {
+    await _tap(tester, key, settle: false);
+  }
+  expect(interactions.writes, isEmpty);
+  expect(interactions.folderReads, 0);
+  expect(find.byKey(const Key('coin-option-1')), findsNothing);
+  expect(
+    ModalRoute.of(tester.element(find.byType(PlayerPage)))?.isCurrent,
+    isTrue,
+  );
+}
+
+/// 从播放器和合集入口验证互动状态只在正确的播放源上读取和应用。
 void main() {
+  // 已点赞稿件在播放源和首次互动读取都完成前无法提交互动。
+  testWidgets(
+    'initial online open locks interactions until the first full read',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final playback = _Playback()..openA = Completer<void>();
+      final interactions = _Interactions();
+      await _mountPlayer(
+        tester,
+        playback,
+        interactions: interactions,
+        settle: false,
+      );
+
+      expect(playback.openingA.isCompleted, isTrue);
+      expect(interactions.requests, isEmpty);
+      _expectInteractions(tester, selected: false, locked: true);
+      expect(find.textContaining('账号互动状态暂不可用'), findsNothing);
+      expect(find.textContaining('在线播放源打开失败'), findsNothing);
+      final retry = find.byKey(const Key('retry-video-interaction-state'));
+      expect(retry, findsNothing);
+      await _tapLockedInteractions(tester, interactions);
+
+      playback.openA!.complete();
+      await tester.pumpAndSettle();
+      expect(interactions.requests, [
+        (_videoA.bvid, _videoA.aid, _videoA.ownerMid),
+      ]);
+      _expectInteractions(tester, selected: false, locked: true);
+      expect(find.text('正在读取账号互动状态…'), findsOneWidget);
+      expect(retry, findsNothing);
+
+      interactions.stateA.complete(_selected);
+      await tester.pumpAndSettle();
+      _expectInteractions(tester, selected: true);
+      await _tap(tester, 'video-like-button', settle: false);
+      expect(interactions.likes, [(_videoA.aid, false)]);
+      interactions.write.complete();
+      await tester.pumpAndSettle();
+      await unmountAb(tester);
+    },
+  );
+
   for (final fails in [false, true]) {
     // 两条路径共用相同的 A 响应，区别只在于 B 是否已打开失败。
     testWidgets('late A metadata stays out of B (open fails: $fails)', (
       tester,
     ) async {
       SharedPreferences.setMockInitialValues({});
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final playback = _Playback();
       final interactions = _Interactions();
       final enhancements = _Enhancements();
@@ -429,7 +519,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(interactions.requests, [requestA]);
       expect(playback.openB.isCompleted, fails);
-      _expectInteractions(tester, selected: false);
+      _expectInteractions(tester, selected: false, locked: true);
+      expect(
+        find.byKey(const Key('retry-video-interaction-state')),
+        findsNothing,
+      );
+      expect(
+        find.text('在线播放源打开失败，暂无法读取账号互动状态。'),
+        fails ? findsOneWidget : findsNothing,
+      );
+      await _tapLockedInteractions(tester, interactions);
       expect(find.byKey(const Key('video-chapter-strip')), findsNothing);
 
       if (!fails) {
@@ -672,7 +771,7 @@ void main() {
     });
 
     // 用真实服务验证部分响应和切换账号后晚到的合作作者响应。
-    testWidgets('partial online refresh stays locked until retry succeeds', (
+    testWidgets('partial online reads stay locked until retry succeeds', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(800, 1600));
@@ -741,12 +840,9 @@ void main() {
         partCid: _partA2.cid,
       );
       expect(coinReads, 1);
-      expect(
-        tester
-            .widget<TextButton>(find.byKey(const Key('video-coin-button')))
-            .onPressed,
-        isNotNull,
-      );
+      expect(find.textContaining('账号互动状态暂不可用'), findsOneWidget);
+      _expectInteractions(tester, selected: false, locked: true);
+      expect(retry, findsOneWidget);
 
       await _tap(tester, 'play-pause-button');
       await _tap(tester, 'quality-menu');
