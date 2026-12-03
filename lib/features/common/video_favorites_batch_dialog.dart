@@ -12,22 +12,28 @@ import '../../services/cache_lifecycle.dart';
 
 /// 本机和 B 站是不同的存储目标。先选夹，明确按“加入”才开始写。
 class VideoFavoritesBatchDialog extends StatefulWidget {
+  /// 默认提供两个收藏来源，软件收藏夹模式只需本机服务。
   const VideoFavoritesBatchDialog({
     super.key,
     required this.items,
     required this.ownerName,
     required this.local,
-    required this.account,
-    required this.interactions,
-    required this.details,
+    this.account,
+    this.interactions,
+    this.details,
+    this.localOnly = false,
     this.sourceIsCurrent,
-  });
+  }) : assert(
+         localOnly ||
+             (account != null && interactions != null && details != null),
+       );
   final List<CreatorVideo> items;
   final String ownerName;
   final AppFavoritesService local;
-  final BilibiliAccountDataService account;
-  final BilibiliInteractionService interactions;
-  final BilibiliService details;
+  final BilibiliAccountDataService? account;
+  final BilibiliInteractionService? interactions;
+  final BilibiliService? details;
+  final bool localOnly;
   final bool Function()? sourceIsCurrent;
   @override
   State<VideoFavoritesBatchDialog> createState() =>
@@ -78,6 +84,7 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
     });
   }
 
+  /// 读取当前来源的收藏夹，忽略来源或账号切换后的旧结果。
   Future<void> _load() async {
     final id = ++_loadId;
     setState(() {
@@ -96,14 +103,15 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
         return;
       }
       final rev = CacheLifecycle.account.value;
-      final mid = await widget.account.currentAccountMid();
+      final account = widget.account!;
+      final mid = await account.currentAccountMid();
       if (!mounted || id != _loadId) return;
       if (mid == null || mid <= 0) {
         setState(() => _message = '请先登录 B 站；也可以收藏到本机。');
         return;
       }
-      final page = await widget.account.loadFavoriteFolders();
-      final active = await widget.account.currentAccountMid();
+      final page = await account.loadFavoriteFolders();
+      final active = await account.currentAccountMid();
       if (!mounted || id != _loadId) return;
       if (mid != active || rev != CacheLifecycle.account.value) {
         _accountChanged();
@@ -126,10 +134,11 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
     }
   }
 
+  /// 暂存名称，等用户确认加入时才创建收藏夹。
   Future<void> _stageNewFolder() async {
     final name = await showDialog<String>(
       context: context,
-      builder: (_) => const _NewName(),
+      builder: (_) => _NewName(localOnly: widget.localOnly),
     );
     if (name != null && mounted) {
       setState(() {
@@ -152,12 +161,17 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
     return '新增 $added $unit、已有 $existing $unit';
   }
 
+  /// 显示新增和去重数量，并通知调用方刷新本机状态。
   void _success() {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '已加入 $_targetCount 个${_remote ? "B 站" : "本机"}收藏夹：'
+          '已加入 $_targetCount 个${widget.localOnly
+              ? "软件"
+              : _remote
+              ? "B 站"
+              : "本机"}收藏夹：'
           '${_counts(_added, _existing)}。',
         ),
       ),
@@ -175,6 +189,7 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
     );
   }
 
+  /// 按当前来源写入选中的收藏夹，失败或停止后保留已完成的记录。
   Future<void> _save() async {
     if (_saving || _loading || _totalCount == 0) return;
     if (!_sourceCurrent()) {
@@ -252,12 +267,12 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
         );
         if (remaining.isEmpty) continue;
         if (!valid()) break;
-        if (await widget.account.currentAccountMid() != mid) {
+        if (await widget.account!.currentAccountMid() != mid) {
           if (mounted) _accountChanged();
           break;
         }
         if (!valid()) break;
-        final video = await widget.details
+        final video = await widget.details!
             .lookupVideo(item.bvid)
             .timeout(const Duration(seconds: 30));
         if (!valid()) break;
@@ -267,7 +282,7 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
         }
         for (final folder in remaining) {
           if (!valid()) break videos;
-          final added = await widget.interactions.addToVerifiedFavoriteFolder(
+          final added = await widget.interactions!.addToVerifiedFavoriteFolder(
             aid: video.aid,
             mediaId: folder,
             expectedMid: mid,
@@ -297,6 +312,7 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
     }
   }
 
+  /// 展示当前来源的选择、暂存新建和批量写入进度。
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -336,7 +352,7 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
-        title: const Text('选择收藏夹'),
+        title: Text(widget.localOnly ? '选择软件收藏夹' : '选择收藏夹'),
         titlePadding: const EdgeInsetsDirectional.fromSTEB(20, 18, 20, 8),
         contentPadding: const EdgeInsets.symmetric(horizontal: 20),
         actionsPadding: const EdgeInsetsDirectional.fromSTEB(20, 10, 20, 14),
@@ -352,27 +368,28 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
                 runSpacing: 4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  for (final src in [false, true])
-                    ChoiceChip(
-                      avatar: Icon(
-                        src ? Icons.cloud_outlined : Icons.folder_outlined,
-                        size: 16,
+                  if (!widget.localOnly)
+                    for (final src in [false, true])
+                      ChoiceChip(
+                        avatar: Icon(
+                          src ? Icons.cloud_outlined : Icons.folder_outlined,
+                          size: 16,
+                        ),
+                        showCheckmark: false,
+                        side: BorderSide.none,
+                        backgroundColor: colors.surfaceContainerHigh,
+                        selectedColor: colors.primaryContainer,
+                        label: Text(src ? 'B 站' : '本机'),
+                        selected: _remote == src,
+                        onSelected: selectionLocked
+                            ? null
+                            : (selected) {
+                                if (selected && src != _remote) {
+                                  setState(() => _remote = src);
+                                  unawaited(_load());
+                                }
+                              },
                       ),
-                      showCheckmark: false,
-                      side: BorderSide.none,
-                      backgroundColor: colors.surfaceContainerHigh,
-                      selectedColor: colors.primaryContainer,
-                      label: Text(src ? 'B 站' : '本机'),
-                      selected: _remote == src,
-                      onSelected: selectionLocked
-                          ? null
-                          : (selected) {
-                              if (selected && src != _remote) {
-                                setState(() => _remote = src);
-                                unawaited(_load());
-                              }
-                            },
-                    ),
                   Text(
                     '${widget.items.length} 支视频 · 已选 $_targetCount 个',
                     style: Theme.of(context).textTheme.labelMedium,
@@ -387,7 +404,13 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
                   _message == null)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(_remote ? '没有可用收藏夹' : '还没有本机收藏夹'),
+                  child: Text(
+                    widget.localOnly
+                        ? '还没有软件收藏夹'
+                        : _remote
+                        ? '没有可用收藏夹'
+                        : '还没有本机收藏夹',
+                  ),
                 ),
               if (choices.isNotEmpty || showDraft)
                 ConstrainedBox(
@@ -442,7 +465,7 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
                   child: TextButton.icon(
                     onPressed: selectionLocked ? null : _stageNewFolder,
                     icon: const Icon(Icons.create_new_folder_outlined),
-                    label: const Text('新建本机收藏夹'),
+                    label: Text(widget.localOnly ? '新建软件收藏夹' : '新建本机收藏夹'),
                   ),
                 ),
               if (_message case final message?) ...[
@@ -481,6 +504,8 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
                   ? '正在加入…'
                   : _doneCount > 0
                   ? '继续剩余项'
+                  : widget.localOnly
+                  ? '加入软件收藏夹'
                   : '加入收藏夹',
             ),
           ),
@@ -528,17 +553,22 @@ class _VideoFavoritesBatchDialogState extends State<VideoFavoritesBatchDialog> {
 }
 
 class _NewName extends StatefulWidget {
-  const _NewName();
+  /// 按调用方的收藏模式显示对应标题。
+  const _NewName({required this.localOnly});
+
+  final bool localOnly;
   @override
   State<_NewName> createState() => _NewNameState();
 }
 
 class _NewNameState extends State<_NewName> {
   String _name = '';
+
+  /// 输入有效名称后把它交回批量选择对话框。
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Text('新建本机收藏夹'),
+    title: Text(widget.localOnly ? '新建软件收藏夹' : '新建本机收藏夹'),
     content: TextField(
       autofocus: true,
       decoration: const InputDecoration(labelText: '名称'),

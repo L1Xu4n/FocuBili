@@ -133,6 +133,7 @@ class UnifiedExportService {
     'app_behavior.watch_history_enabled',
     'app_behavior.wbi_signing_enabled',
     AppBehaviorPreferencesService.noteMarkdownEnabledKey,
+    AppBehaviorPreferencesService.learningCompletedRetentionDaysKey,
     'windows_clipboard_link_detection.enabled',
     'app_update.check_on_start',
     'app_update.ignored_release',

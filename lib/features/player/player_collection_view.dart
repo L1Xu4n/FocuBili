@@ -1,5 +1,107 @@
 part of 'player_page.dart';
 
+/// 合集预览与完整面板共用的单条学习清单入口。
+class _CollectionLearningButton extends StatefulWidget {
+  /// 用指定 BV 号显示标记并打开学习清单弹层。
+  const _CollectionLearningButton({
+    super.key,
+    required this.buttonKey,
+    required this.bvid,
+    required this.membership,
+    required this.onAdd,
+  });
+
+  final Key buttonKey;
+  final String bvid;
+  final ValueListenable<Set<String>> membership;
+  final Future<void> Function(BuildContext, String) onAdd;
+
+  /// 为当前按钮创建独立的忙碌状态。
+  @override
+  State<_CollectionLearningButton> createState() =>
+      _CollectionLearningButtonState();
+}
+
+class _CollectionLearningButtonState extends State<_CollectionLearningButton> {
+  bool _busy = false;
+
+  /// 阻止重复点击，统一加入流程结束后恢复按钮。
+  Future<void> _add() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.onAdd(context, widget.bvid);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 根据学习清单标记显示图标，并为详情查询提供进度反馈。
+  @override
+  Widget build(BuildContext context) {
+    final showProgress = _busy && ModalRoute.isCurrentOf(context) != false;
+    return ValueListenableBuilder(
+      valueListenable: widget.membership,
+      builder: (context, bvids, _) {
+        final added = bvids.contains(widget.bvid);
+        return IconButton(
+          key: widget.buttonKey,
+          visualDensity: VisualDensity.compact,
+          onPressed: _busy ? null : _add,
+          tooltip: added ? '选择更多分 P' : '加入学习清单',
+          icon: showProgress
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(
+                  added
+                      ? Icons.playlist_add_check_rounded
+                      : Icons.playlist_add_rounded,
+                  size: 20,
+                ),
+        );
+      },
+    );
+  }
+}
+
+/// 为合集卡片和展开面板提供相同的订阅按钮状态与文案。
+Widget _buildCollectionSubscriptionButton({
+  required Key key,
+  required _CollectionSubscription state,
+  required int seasonId,
+  required Future<bool> Function() onToggle,
+}) {
+  final current = state.seasonId == seasonId;
+  final loading = current && state.loading;
+  return TextButton(
+    key: key,
+    onPressed: !current || loading || state.busy
+        ? null
+        : () => unawaited(onToggle()),
+    child: loading
+        ? const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox.square(
+                dimension: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 6),
+              Text('同步中…'),
+            ],
+          )
+        : Text(
+            current && state.busy
+                ? '处理中…'
+                : current && state.subscribed
+                ? '已订阅合集'
+                : '订阅合集',
+          ),
+  );
+}
+
 /// 组合播放器详情中的合集预览、UP 主资料和非全屏内容区域。
 extension _PlayerCollectionView on _PlayerPageState {
   /// 将合集视频时长格式化为分秒或时分秒，供封面右下角紧凑显示。
@@ -57,10 +159,12 @@ extension _PlayerCollectionView on _PlayerPageState {
   }
 
   /// 创建一条横向合集视频预览，封面、标题和统计密度参考移动端视频列表。
-  Widget _buildCollectionPreviewRow(VideoCollectionEntry entry) {
+  Widget _buildCollectionPreviewRow(
+    VideoCollection collection,
+    VideoCollectionEntry entry,
+  ) {
     final bool current = entry.bvid == _activeVideo.bvid;
     final bool opening = _openingCollectionBvid == entry.bvid;
-    final bool adding = _addingLearningBvid == entry.bvid;
     final WatchHistoryEntry? watchHistory = _watchHistoryByBvid[entry.bvid];
     final tokens = V7ThemeTokens.of(context);
     return Material(
@@ -210,21 +314,15 @@ extension _PlayerCollectionView on _PlayerPageState {
               SizedBox(
                 width: 36,
                 height: 36,
-                child: IconButton(
-                  key: Key('add-learning-player-collection-${entry.bvid}'),
-                  visualDensity: VisualDensity.compact,
-                  // 合集预览加入函数查询完整视频后打开统一的分 P 选择。
-                  onPressed: adding
-                      ? null
-                      : () =>
-                            unawaited(_addCollectionVideoToLearningList(entry)),
-                  icon: adding && !_choosingLearningParts
-                      ? const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.playlist_add_rounded, size: 20),
-                  tooltip: '加入学习清单',
+                child: _CollectionLearningButton(
+                  key: ValueKey(entry.bvid),
+                  buttonKey: Key(
+                    'add-learning-player-collection-${entry.bvid}',
+                  ),
+                  bvid: entry.bvid,
+                  membership: _collectionLearningMembership,
+                  onAdd: (context, bvid) =>
+                      _showCollectionLearningAdd(context, bvid, collection),
                 ),
               ),
             ],
@@ -242,35 +340,69 @@ extension _PlayerCollectionView on _PlayerPageState {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         V7CeramicCard(
-          child: InkWell(
-            key: const Key('video-collection-card'),
-            // 合集头部点击函数打开完整合集选择面板。
-            onTap: () => unawaited(_showCollectionSheet(collection)),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-              child: Row(
-                children: <Widget>[
-                  const Icon(Icons.collections_bookmark_outlined),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      '合集 · ${collection.title}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final opener = InkWell(
+                key: const Key('video-collection-card'),
+                // 合集头部点击函数打开完整合集选择面板。
+                onTap: () => unawaited(_showCollectionSheet(collection)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 13,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.collections_bookmark_outlined),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '合集 · ${collection.title}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      Text(
+                        currentIndex >= 0
+                            ? '${currentIndex + 1}/${collection.totalCount}'
+                            : '${collection.totalCount}支',
+                        style: _playerTimeStyle(const TextStyle(fontSize: 12)),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right_rounded),
+                    ],
+                  ),
+                ),
+              );
+              if (collection.id <= 0) return opener;
+              final subscriptionButton = ValueListenableBuilder(
+                valueListenable: _collectionSubscription,
+                builder: (context, state, _) =>
+                    _buildCollectionSubscriptionButton(
+                      key: const Key(
+                        'player-collection-bilibili-subscribe-button',
+                      ),
+                      state: state,
+                      seasonId: collection.id,
+                      onToggle: () =>
+                          _toggleActiveCollectionSubscription(collection),
                     ),
-                  ),
-                  Text(
-                    currentIndex >= 0
-                        ? '${currentIndex + 1}/${collection.totalCount}'
-                        : '${collection.totalCount}支',
-                    style: _playerTimeStyle(const TextStyle(fontSize: 12)),
-                  ),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right_rounded),
+              );
+              final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+              if (constraints.maxWidth < 260 * scale) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [opener, subscriptionButton],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: opener),
+                  subscriptionButton,
                 ],
-              ),
-            ),
+              );
+            },
           ),
         ),
         const SizedBox(height: 10),
@@ -295,7 +427,10 @@ extension _PlayerCollectionView on _PlayerPageState {
               // 构建函数复用带封面与统计的预览行，并限制成可横向滑动的紧凑卡片。
               itemBuilder: (BuildContext context, int index) => SizedBox(
                 width: 330,
-                child: _buildCollectionPreviewRow(collection.entries[index]),
+                child: _buildCollectionPreviewRow(
+                  collection,
+                  collection.entries[index],
+                ),
               ),
             ),
           ),

@@ -13,11 +13,14 @@ import 'package:focubili/services/app_behavior_preferences_service.dart';
 import 'package:focubili/services/app_update_service.dart';
 import 'package:focubili/services/focus_notification_service.dart';
 import 'package:focubili/services/focus_preferences_service.dart';
+import 'package:focubili/services/learning_list_service.dart';
+import 'package:focubili/models/learning_list_entry.dart';
 import 'package:focubili/services/playback_preferences_service.dart';
 import 'package:focubili/services/app_theme_mode_service.dart';
 import 'package:focubili/services/windows_clipboard_link_service.dart';
 import 'package:focubili/services/visual_preferences_service.dart';
 import 'package:focubili/platform/app_platform.dart';
+import 'learning_batch_test.dart' show video;
 
 /// 为设置页更新摘要测试提供固定的已安装版本。
 class _SettingsVersionProvider implements AppVersionProvider {
@@ -77,6 +80,64 @@ Future<void> _openSettingsLevel(WidgetTester tester, Key entryKey) async {
 
 /// 注册设置页专注勿扰开关、说明和系统权限入口测试。
 void main() {
+  testWidgets('播放与专注可保存保留天数，缩短时立即清理完成记录', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final preferences = AppBehaviorPreferencesService();
+    var now = DateTime(2026, 11, 1);
+    final service = LearningListService(clock: () => now);
+    await service.addVideo(video(1), status: LearningListStatus.completed);
+    now = now.add(const Duration(days: 4));
+    final prefs = await SharedPreferences.getInstance();
+    const storage = 'focubili_learning_list_v2';
+    final original = prefs.getString(storage);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PersonalizationSettingsPage(
+          appPlatform: AppPlatform.android,
+          behaviorPreferencesService: preferences,
+          learningListService: service,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('settings-search')), '保留天数');
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const Key('learning-completed-retention-tile'));
+    expect(find.text('学习清单已完成自动清理'), findsOneWidget);
+    expect(find.text('14 天后清理 · 已完成不计入 500 条容量上限'), findsOneWidget);
+
+    for (final days in [0, 30, 7, 3]) {
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.check), findsOneWidget);
+      for (final option in [0, 3, 7, 14, 30]) {
+        expect(
+          find.byKey(Key('learning-completed-retention-option-$option')),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(
+        find.byKey(Key('learning-completed-retention-option-$days')),
+      );
+      await tester.pumpAndSettle();
+      expect(await preferences.loadLearningCompletedRetentionDays(), days);
+      expect(
+        find.textContaining(
+          AppBehaviorPreferencesService.learningCompletedRetentionLabel(days),
+        ),
+        findsOneWidget,
+      );
+      if (days == 3) {
+        expect(prefs.getString(storage), isNot(contains('BV1')));
+      } else {
+        expect(prefs.getString(storage), original);
+      }
+    }
+    await preferences.saveLearningCompletedRetentionDays(14);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('14 天后清理'), findsOneWidget);
+  });
+
   /// 从设置搜索进入线路菜单并持久化备用优先，窄屏下不溢出。
   testWidgets('播放线路可搜索、选择并保存', (tester) async {
     tester.view.physicalSize = const Size(390, 844);

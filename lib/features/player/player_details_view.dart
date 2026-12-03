@@ -1,5 +1,15 @@
 part of 'player_page.dart';
 
+/// 合集卡片和面板共用的账号订阅状态。
+typedef _CollectionSubscription = ({
+  int? seasonId,
+  bool subscribed,
+  bool known,
+  bool loading,
+  bool busy,
+  String? notice,
+});
+
 /// 保存软件收藏夹多选面板的最终勾选结果，以及用户是否希望继续创建新目录。
 class _AppFavoriteFolderSelection {
   /// 创建一份不会再被弹窗内部修改的软件收藏夹选择结果。
@@ -219,6 +229,123 @@ extension _PlayerDetailsView on _PlayerPageState {
             (_activeVideo.bvid, _activeVideo.aid, _currentPart.cid)) {
       _startVideoInteractionStateLoad();
     }
+  }
+
+  /// 查询当前账号与合集的订阅状态，用户主动重查时提示结果。
+  Future<void> _loadCollectionSubscription({
+    bool reset = false,
+    bool surfaceError = false,
+    bool force = false,
+  }) async {
+    final seasonId = _activeVideo.collection?.id;
+    final previous = _collectionSubscription.value;
+    final resetState = reset || previous.seasonId != seasonId;
+    if (!resetState && (previous.loading || (previous.busy && !force))) {
+      return;
+    }
+
+    final shouldLoad =
+        seasonId != null &&
+        seasonId > 0 &&
+        (force ||
+            widget.interactionService != null ||
+            CacheLifecycle.accountScope != 'guest');
+    final generation = ++_collectionSubscriptionGeneration;
+    var subscribed = !resetState && previous.subscribed;
+    var known = !resetState && previous.known;
+    var notice = resetState || surfaceError ? null : previous.notice;
+    _collectionSubscription.value = (
+      seasonId: seasonId,
+      subscribed: subscribed,
+      known: known,
+      loading: shouldLoad,
+      busy: false,
+      notice: notice,
+    );
+    if (!shouldLoad) return;
+
+    try {
+      subscribed = await _interactionService.loadCollectionSubscribedState(
+        seasonId,
+      );
+      known = true;
+      if (surfaceError) notice = '订阅状态已同步，请再次点击操作';
+    } on Object catch (error) {
+      known = false;
+      if (surfaceError) notice = error.toString();
+    }
+    if (_isCurrentCollectionSubscription(seasonId, generation)) {
+      _collectionSubscription.value = (
+        seasonId: seasonId,
+        subscribed: subscribed,
+        known: known,
+        loading: false,
+        busy: false,
+        notice: notice,
+      );
+      if (surfaceError && notice != null) _showTransientSnackBar(notice);
+    }
+  }
+
+  /// 判断异步订阅读写结果是否仍属于播放器当前账号和合集。
+  bool _isCurrentCollectionSubscription(int seasonId, int generation) =>
+      mounted &&
+      _activeVideo.collection?.id == seasonId &&
+      _collectionSubscriptionGeneration == generation;
+
+  /// 状态未知时先校验写权限并重查，状态已确认时才提交订阅变更。
+  Future<bool> _toggleActiveCollectionSubscription(
+    VideoCollection collection,
+  ) async {
+    final seasonId = collection.id;
+    final state = _collectionSubscription.value;
+    if (state.loading ||
+        state.busy ||
+        seasonId <= 0 ||
+        state.seasonId != seasonId ||
+        _activeVideo.collection?.id != seasonId) {
+      return state.subscribed;
+    }
+    final generation = ++_collectionSubscriptionGeneration;
+    _collectionSubscription.value = (
+      seasonId: seasonId,
+      subscribed: state.subscribed,
+      known: state.known,
+      loading: false,
+      busy: true,
+      notice: null,
+    );
+    var subscribed = state.subscribed;
+    String notice;
+    try {
+      if (!state.known) {
+        await _interactionService.ensureAccountWritable();
+        if (_isCurrentCollectionSubscription(seasonId, generation)) {
+          await _loadCollectionSubscription(surfaceError: true, force: true);
+        }
+        return mounted && _collectionSubscription.value.subscribed;
+      }
+      await _interactionService.setCollectionSubscribed(
+        seasonId: seasonId,
+        subscribe: !state.subscribed,
+      );
+      subscribed = !state.subscribed;
+      notice = subscribed ? '已订阅合集，并同步到 B 站' : '已取消 B 站合集订阅';
+    } on Object catch (error) {
+      notice = error.toString();
+    }
+    if (_isCurrentCollectionSubscription(seasonId, generation)) {
+      _collectionSubscription.value = (
+        seasonId: seasonId,
+        subscribed: subscribed,
+        known: state.known,
+        loading: false,
+        busy: false,
+        notice: notice,
+      );
+      _showTransientSnackBar(notice);
+    }
+    return mounted && _collectionSubscription.value.subscribed;
   }
 
   /// 执行指定作者的关注或取消关注，并只更新该作者按钮状态。

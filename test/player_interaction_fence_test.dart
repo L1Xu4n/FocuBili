@@ -219,6 +219,10 @@ class _Writes extends BilibiliInteractionService {
   int reads = 0;
   int folderReads = 0;
 
+  /// 提供独立的合集订阅快照，避免稿件互动测试进入真实登录存储。
+  @override
+  Future<bool> loadCollectionSubscribedState(int seasonId) async => false;
+
   /// 留住 P2 的第一次读取，检验写完成触发的刷新优先回填。
   @override
   Future<BilibiliInteractionState> loadVideoState({

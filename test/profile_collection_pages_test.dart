@@ -13,7 +13,9 @@ import 'package:focubili/models/public_profile.dart';
 import 'package:focubili/services/subscription_service.dart';
 import 'package:focubili/models/video_preview.dart';
 import 'package:focubili/models/watch_history_entry.dart';
+import 'package:focubili/services/app_behavior_preferences_service.dart';
 import 'package:focubili/services/bilibili_account_data_service.dart';
+import 'package:focubili/services/bilibili_auth_service.dart';
 import 'package:focubili/services/bilibili_interaction_service.dart';
 import 'package:focubili/services/bilibili_public_content_service.dart';
 import 'package:focubili/services/bilibili_service.dart';
@@ -189,29 +191,51 @@ class _LocateUploadService extends _FakePublicContentService {
 
 /// 为订阅页面返回固定 UGC 合集，不读取真实 Cookie。
 class _FakeSubscribedAccountService extends BilibiliAccountDataService {
-  /// 返回一页只包含 UGC 合集的订阅资料。
+  bool hasSubscription = true;
+  final requestedPages = <int>[];
+
+  /// 记录页码，并按测试指定的订阅状态返回合集。
   @override
   Future<AccountDataPage<SubscribedCollection>> loadSubscribedCollections({
     int page = 1,
   }) async {
+    requestedPages.add(page);
     return AccountDataPage<SubscribedCollection>.success(
-      items: const <SubscribedCollection>[
-        SubscribedCollection(
-          id: 900,
-          title: '我的测试订阅',
-          coverUrl: '',
-          description: '合集简介',
-          ownerMid: 7,
-          ownerName: '测试UP主',
-          ownerAvatarUrl: '',
-          videoCount: 2,
-          viewCount: 100,
-        ),
+      items: <SubscribedCollection>[
+        if (hasSubscription)
+          const SubscribedCollection(
+            id: 900,
+            title: '我的测试订阅',
+            coverUrl: '',
+            description: '合集简介',
+            ownerMid: 7,
+            ownerName: '测试UP主',
+            ownerAvatarUrl: '',
+            videoCount: 2,
+            viewCount: 100,
+          ),
       ],
       page: page,
       hasMore: false,
-      totalCount: 1,
+      totalCount: hasSubscription ? 1 : 0,
     );
+  }
+}
+
+/// 记录每次请求的账号和页码，让测试决定每次请求的完成顺序。
+class _PendingSubscribedAccountService extends BilibiliAccountDataService {
+  final requests = <(String, int)>[];
+  final responses = <Completer<AccountDataPage<SubscribedCollection>>>[];
+
+  /// 挂起页面读取，直到测试提供结果或异常。
+  @override
+  Future<AccountDataPage<SubscribedCollection>> loadSubscribedCollections({
+    int page = 1,
+  }) {
+    requests.add((CacheLifecycle.accountScope, page));
+    final response = Completer<AccountDataPage<SubscribedCollection>>();
+    responses.add(response);
+    return response.future;
   }
 }
 
@@ -324,6 +348,55 @@ class _FakeInteractionService extends BilibiliInteractionService {
   }
 }
 
+/// 模拟 B 站合集订阅服务并记录详情页提交的操作。
+class _FakeCollectionInteractionService extends BilibiliInteractionService {
+  /// 设定 B 站订阅状态，也可按测试需要延迟查询返回。
+  _FakeCollectionInteractionService({
+    required this.subscribed,
+    this.pendingRead,
+  });
+
+  bool subscribed;
+  Future<bool>? pendingRead;
+  final reads = <int>[];
+  final writes = <(int, bool)>[];
+
+  /// 记录查询的合集编号，并按测试指定的时机返回订阅状态。
+  @override
+  Future<bool> loadCollectionSubscribedState(int seasonId) {
+    reads.add(seasonId);
+    return pendingRead ?? Future.value(subscribed);
+  }
+
+  /// 记录同步请求并更新测试账号的订阅状态。
+  @override
+  Future<void> setCollectionSubscribed({
+    required int seasonId,
+    required bool subscribe,
+  }) async {
+    writes.add((seasonId, subscribe));
+    subscribed = subscribe;
+  }
+}
+
+/// 为真实互动服务提供内存会话，避免只读门禁测试访问真实账号。
+class _CollectionTestAuthService extends BilibiliAuthService {
+  /// 返回与账号作用域匹配的测试会话。
+  @override
+  Future<T?> withVerifiedInteractionSession<T>(
+    T Function(int mid, String cookieHeader, int generation, int revision)
+    create,
+  ) async {
+    await CacheLifecycle.setAccount(42);
+    return create(
+      42,
+      'SESSDATA=session; bili_jct=csrf-token',
+      accountMutationGeneration,
+      CacheLifecycle.account.value,
+    );
+  }
+}
+
 /// 创建使用 Material 主题的测试宿主。
 Widget _host(Widget child) {
   return MaterialApp(home: child);
@@ -337,8 +410,42 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
+  /// 模拟平台登录事件，让后台账号监听器在正常异步环境中读取测试凭据。
+  Future<void> switchAccount(WidgetTester tester, int? mid) async {
+    await tester.runAsync(() => CacheLifecycle.setAccount(mid));
+  }
+
   const locate = Key('creator-locate-current-video');
   const playingRow = Key('creator-video-${_LocateUploadService.currentBvid}');
+  final collectionSubscribe = find.byKey(
+    const Key('collection-bilibili-subscribe-button'),
+  );
+
+  /// 创建使用固定合集数据且可注入互动服务与订阅初始状态的详情页。
+  Widget collectionDetail(
+    BilibiliInteractionService? service, {
+    bool? initialSubscribed,
+    int? initialSubscribedAccountRevision,
+    ValueChanged<bool>? onSubscriptionChanged,
+  }) => _host(
+    CollectionDetailPage(
+      collection: const CreatorCollection(
+        id: 900,
+        ownerMid: 7,
+        title: '测试合集',
+        coverUrl: '',
+        description: '',
+        totalCount: 2,
+        previewVideos: [],
+      ),
+      publicContentService: _FakePublicContentService(),
+      videoService: _FakeVideoService(),
+      interactionService: service,
+      initialSubscribed: initialSubscribed,
+      initialSubscribedAccountRevision: initialSubscribedAccountRevision,
+      onBilibiliSubscriptionChanged: onSubscriptionChanged,
+    ),
+  );
 
   Widget locatePage(
     _LocateUploadService service, {
@@ -623,7 +730,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('学习清单 · 选择更多分 P'));
     await tester.pumpAndSettle();
-    expect(find.text('新增 0 · 剩余容量 99'), findsOneWidget);
+    expect(
+      find.text('新增 0 · 剩余容量 ${LearningListService.maximumEntries - 1}'),
+      findsOneWidget,
+    );
     expect(find.textContaining('已存在'), findsNothing);
     final part = VideoPreview.placeholder().initialPart;
     final checkbox = find.descendant(
@@ -843,6 +953,300 @@ void main() {
     expect(firstVideo.top, secondVideo.top);
     expect(secondVideo.left, greaterThan(firstVideo.right));
   });
+
+  /// 验证换号时列表立即清空，旧分页和刷新均无法污染新账号。
+  testWidgets('我的订阅换号后重载并丢弃旧账号的分页和刷新', (tester) async {
+    final previousScope = CacheLifecycle.accountScope;
+    addTearDown(() => CacheLifecycle.accountScope = previousScope);
+    await switchAccount(tester, 41);
+    final accountData = _PendingSubscribedAccountService();
+
+    /// 构造一条可以识别账号来源的订阅合集。
+    SubscribedCollection collection(int id, String title) =>
+        SubscribedCollection(
+          id: id,
+          title: title,
+          coverUrl: '',
+          description: '',
+          ownerMid: 7,
+          ownerName: '测试UP主',
+          ownerAvatarUrl: '',
+          videoCount: 2,
+          viewCount: 100,
+        );
+
+    await tester.pumpWidget(
+      _host(SubscribedCollectionsPage(accountDataService: accountData)),
+    );
+    accountData.responses.single.complete(
+      AccountDataPage<SubscribedCollection>.success(
+        items: [for (var id = 1; id <= 12; id++) collection(id, 'A 合集 $id')],
+        page: 1,
+        hasMore: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('A 合集 1'), findsOneWidget);
+
+    final list = find.byKey(const Key('subscribed-collections-list'));
+    await tester.drag(list, const Offset(0, -1200));
+    await tester.pump();
+    expect(accountData.requests, [('mid:41', 1), ('mid:41', 2)]);
+    await tester.tap(find.byTooltip('刷新订阅合集'));
+    await tester.pump();
+    expect(accountData.requests.last, ('mid:41', 1));
+    expect(find.textContaining('A 合集'), findsWidgets);
+
+    await switchAccount(tester, 42);
+    await tester.pump();
+    expect(find.textContaining('A 合集'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(accountData.requests, [
+      ('mid:41', 1),
+      ('mid:41', 2),
+      ('mid:41', 1),
+      ('mid:42', 1),
+    ]);
+
+    // 新账号请求由平台换号事件发起，在同一事件循环交付响应。
+    await tester.runAsync(() async {
+      accountData.responses[3].complete(
+        AccountDataPage<SubscribedCollection>.success(
+          items: [collection(90, 'B 合集')],
+          page: 1,
+          hasMore: false,
+        ),
+      );
+      await accountData.responses[3].future;
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('B 合集'), findsOneWidget);
+
+    accountData.responses[1].complete(
+      AccountDataPage<SubscribedCollection>.success(
+        items: [collection(13, 'A 合集 13')],
+        page: 2,
+        hasMore: false,
+      ),
+    );
+    accountData.responses[2].completeError(StateError('A 账号刷新失败'));
+    await tester.pumpAndSettle();
+    expect(find.text('B 合集'), findsOneWidget);
+    expect(find.textContaining('A 合集'), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('合集详情读取 B 站状态并同步订阅和取消订阅', (tester) async {
+    final service = _FakeCollectionInteractionService(subscribed: false);
+    final changes = <bool>[];
+    await tester.pumpWidget(
+      collectionDetail(
+        service,
+        initialSubscribed: true,
+        initialSubscribedAccountRevision: CacheLifecycle.account.value,
+        onSubscriptionChanged: changes.add,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(service.reads, [900]);
+    expect(find.text('订阅合集'), findsOneWidget);
+    await tester.tap(collectionSubscribe);
+    await tester.pumpAndSettle();
+    expect(find.text('已订阅合集'), findsOneWidget);
+    expect(find.text('已订阅合集，并同步到 B 站'), findsOneWidget);
+
+    await tester.tap(collectionSubscribe);
+    await tester.pumpAndSettle();
+    expect(find.text('订阅合集'), findsOneWidget);
+    expect(find.text('已取消 B 站合集订阅'), findsOneWidget);
+    expect(service.writes, [(900, true), (900, false)]);
+    expect(changes, [true, false]);
+  });
+
+  testWidgets('合集详情在账号切换后重新读取订阅状态', (tester) async {
+    final previousScope = CacheLifecycle.accountScope;
+    addTearDown(() => CacheLifecycle.accountScope = previousScope);
+    await switchAccount(tester, 41);
+    final service = _FakeCollectionInteractionService(subscribed: true);
+    await tester.pumpWidget(collectionDetail(service));
+    await tester.pumpAndSettle();
+    expect(service.reads, [900]);
+    expect(find.text('已订阅合集'), findsOneWidget);
+
+    final response = Completer<bool>();
+    service.pendingRead = response.future;
+    await switchAccount(tester, 42);
+    await tester.pump();
+    expect(service.reads, [900, 900]);
+    expect(find.text('同步中…'), findsOneWidget);
+    expect(tester.widget<FilledButton>(collectionSubscribe).onPressed, isNull);
+    await tester.tap(collectionSubscribe);
+    expect(service.writes, isEmpty);
+
+    response.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('订阅合集'), findsOneWidget);
+  });
+
+  /// 验证详情页在当前账号查询返回前就忽略过期初始值。
+  testWidgets('合集详情忽略旧账号的已订阅初始值', (tester) async {
+    final previousScope = CacheLifecycle.accountScope;
+    addTearDown(() => CacheLifecycle.accountScope = previousScope);
+    await switchAccount(tester, 41);
+    final oldRevision = CacheLifecycle.account.value;
+    await switchAccount(tester, 42);
+    final response = Completer<bool>();
+    final service = _FakeCollectionInteractionService(
+      subscribed: false,
+      pendingRead: response.future,
+    );
+    await tester.pumpWidget(
+      collectionDetail(
+        service,
+        initialSubscribed: true,
+        initialSubscribedAccountRevision: oldRevision,
+      ),
+    );
+    await tester.pump();
+
+    expect(service.reads, [900]);
+    expect(find.text('同步中…'), findsOneWidget);
+    expect(tester.widget<FilledButton>(collectionSubscribe).onPressed, isNull);
+    expect(find.text('已订阅合集'), findsNothing);
+    await tester.tap(collectionSubscribe);
+    expect(service.writes, isEmpty);
+
+    response.complete(false);
+    await tester.pumpAndSettle();
+    expect(find.text('订阅合集'), findsOneWidget);
+  });
+
+  /// 访客无法确认订阅时显示重查入口，忽略没有账号修订号的初始值。
+  testWidgets('合集详情忽略缺少账号修订号的已订阅初始值', (tester) async {
+    final previousScope = CacheLifecycle.accountScope;
+    addTearDown(() => CacheLifecycle.accountScope = previousScope);
+    await switchAccount(tester, null);
+    await tester.pumpWidget(collectionDetail(null, initialSubscribed: true));
+    await tester.pumpAndSettle();
+    expect(find.text('重查订阅状态'), findsOneWidget);
+    expect(find.text('已订阅合集'), findsNothing);
+  });
+
+  /// 通过详情页按钮重试读取，在获得真实状态前不发送写请求。
+  testWidgets('合集详情查询失败后第一次点击只重查订阅状态', (tester) async {
+    final previousScope = CacheLifecycle.accountScope;
+    addTearDown(() => CacheLifecycle.accountScope = previousScope);
+    await AppBehaviorPreferencesService().saveAccountReadOnly(false);
+    await switchAccount(tester, 42);
+    final changes = <bool>[];
+    final requests = <(String, String?)>[];
+    final service = BilibiliInteractionService(
+      authService: _CollectionTestAuthService(),
+      request: (endpoint, {required cookieHeader, body}) async {
+        requests.add((endpoint.path, body));
+        return BilibiliInteractionResponse(
+          statusCode: 200,
+          body: requests.length == 1
+              ? '{"code":0,"data":{"info":{}}}'
+              : '{"code":0,"data":{"count":1,"list":[{"type":21,"id":900}]}}',
+        );
+      },
+    );
+    await tester.pumpWidget(
+      collectionDetail(service, onSubscriptionChanged: changes.add),
+    );
+    await tester.pumpAndSettle();
+    const read = ('/x/v3/fav/folder/collected/list', null);
+    expect(requests, [read]);
+    expect(find.text('重查订阅状态'), findsOneWidget);
+
+    await tester.tap(collectionSubscribe);
+    await tester.pumpAndSettle();
+    expect(requests, [read, read]);
+    expect(changes, isEmpty);
+    expect(find.text('已订阅合集'), findsOneWidget);
+    expect(find.text('订阅状态已同步，请再次点击操作'), findsOneWidget);
+  });
+
+  /// 已知和未知订阅状态都需要遵循账号只读设置。
+  for (final stateKnown in [true, false]) {
+    testWidgets('合集详情账号只读时提示且不提交写入（状态已知：$stateKnown）', (tester) async {
+      final previousScope = CacheLifecycle.accountScope;
+      addTearDown(() => CacheLifecycle.accountScope = previousScope);
+      await AppBehaviorPreferencesService().saveAccountReadOnly(true);
+      await switchAccount(tester, 42);
+      final changes = <bool>[];
+      final requests = <String?>[];
+      final service = BilibiliInteractionService(
+        authService: _CollectionTestAuthService(),
+        request: (endpoint, {required cookieHeader, body}) async {
+          requests.add(body);
+          return BilibiliInteractionResponse(
+            statusCode: 200,
+            body: stateKnown
+                ? '{"code":0,"data":{"count":1,"list":[{"type":21,"id":900}]}}'
+                : '{"code":0,"data":{"info":{}}}',
+          );
+        },
+      );
+      await tester.pumpWidget(
+        collectionDetail(service, onSubscriptionChanged: changes.add),
+      );
+      await tester.pumpAndSettle();
+      final label = stateKnown ? '已订阅合集' : '重查订阅状态';
+      expect(find.text(label), findsOneWidget);
+
+      await tester.tap(collectionSubscribe);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('账号只读已开启'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
+      expect(requests, [null]);
+      expect(changes, isEmpty);
+    });
+  }
+
+  testWidgets('从我的订阅取消 B 站合集订阅后返回刷新列表', (tester) async {
+    final service = _FakeCollectionInteractionService(subscribed: true);
+    final accountData = _FakeSubscribedAccountService();
+    await tester.pumpWidget(
+      _host(
+        SubscribedCollectionsPage(
+          accountDataService: accountData,
+          publicContentService: _FakePublicContentService(),
+          videoService: _FakeVideoService(),
+          interactionService: service,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('我的测试订阅'));
+    await tester.pumpAndSettle();
+    final detail = tester.widget<CollectionDetailPage>(
+      find.byType(CollectionDetailPage),
+    );
+    expect(detail.initialSubscribed, isTrue);
+    expect(
+      detail.initialSubscribedAccountRevision,
+      CacheLifecycle.account.value,
+    );
+    expect(find.text('已订阅合集'), findsOneWidget);
+    await tester.tap(collectionSubscribe);
+    await tester.pumpAndSettle();
+    expect(service.writes, [(900, false)]);
+
+    accountData.hasSubscription = false;
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(accountData.requestedPages, [1, 1]);
+    expect(
+      find.byKey(const Key('subscribed-collections-empty')),
+      findsOneWidget,
+    );
+    expect(find.text('我的测试订阅'), findsNothing);
+  });
+
   testWidgets('UP 主页一键加入焦点订阅且不修改通知或关注', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final subscriptions = SubscriptionService();
