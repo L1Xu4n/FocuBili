@@ -191,19 +191,17 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
+  const zoneWriteTimeout = Timeout(Duration(seconds: 10));
+
   // 在首个 FakeAsync Zone 中完成清单重载和保留策略写入。
   testWidgets('保留策略队列在首个 FakeAsync Zone 中完成写入', (_) async {
     await _writeLearningListAndRetentionPolicy();
-  }, timeout: const Timeout(Duration(seconds: 10)));
+  }, timeout: zoneWriteTimeout);
 
   // 在新的 FakeAsync Zone 中重复写入，验证前一个 Zone 结束后队列仍可使用。
-  testWidgets(
-    '保留策略队列在下一个 FakeAsync Zone 中完成写入',
-    (_) async {
-      await _writeLearningListAndRetentionPolicy();
-    },
-    timeout: const Timeout(Duration(seconds: 10)),
-  );
+  testWidgets('保留策略队列在下一个 FakeAsync Zone 中完成写入', (_) async {
+    await _writeLearningListAndRetentionPolicy();
+  }, timeout: zoneWriteTimeout);
 
   test('完成时间在重复更新时保留，重新完成时重新计时', () async {
     var now = DateTime(2026, 11, 1);
