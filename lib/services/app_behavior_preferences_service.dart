@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,8 +11,108 @@ class AppBehaviorPreferencesService {
   /// Notifies open pages after preferences have been successfully persisted.
   static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
+  static int _learningRetentionPolicyRevision = 0;
+  static int _activeRetentionPolicyWrites = 0;
+  static Future<void>? _retentionPolicyLock;
+  static bool _retentionCacheDirty = false;
+
+  /// 表示有设置事务正在排队、写入或回滚。
+  static bool get hasActiveRetentionPolicyWrite =>
+      _activeRetentionPolicyWrites > 0;
+
+  /// 等到策略事务和偏好重读全部结束，操作错误由各自的调用方接收。
+  static Future<void> waitForPendingRetentionPolicyWrites() async {
+    while (_activeRetentionPolicyWrites > 0 || _retentionPolicyLock != null) {
+      final pending = _retentionPolicyLock;
+      if (pending == null) break;
+      await pending;
+    }
+  }
+
+  /// 同步登记事务，串行完成写入或回滚，并使先前读取的策略失效。
+  static Future<T> runRetentionPolicyTransaction<T>(
+    Future<T> Function() action,
+  ) {
+    _activeRetentionPolicyWrites += 1;
+    bumpLearningRetentionPolicyRevision();
+    return _enqueueRetentionPolicyOperation(() async {
+      try {
+        return await action();
+      } finally {
+        bumpLearningRetentionPolicyRevision();
+        _activeRetentionPolicyWrites -= 1;
+      }
+    });
+  }
+
+  /// 将全量偏好重读与保留策略写入和回滚串行执行。
+  static Future<T> runSerializedPreferencesReload<T>(
+    Future<T> Function() action,
+  ) => _enqueueRetentionPolicyOperation(action);
+
+  /// 串行执行偏好操作，队列排空时清除锁，避免后续操作依赖旧 Zone。
+  static Future<T> _enqueueRetentionPolicyOperation<T>(
+    Future<T> Function() action,
+  ) async {
+    final previous = _retentionPolicyLock;
+    final current = Completer<void>();
+    _retentionPolicyLock = current.future;
+    try {
+      if (previous != null) {
+        await previous;
+      }
+      return await action();
+    } finally {
+      if (identical(_retentionPolicyLock, current.future)) {
+        _retentionPolicyLock = null;
+      }
+      current.complete();
+    }
+  }
+
+  /// 缓存可能包含未落盘的策略时，清理必须先重新读取存储。
+  static bool get isRetentionCacheDirty => _retentionCacheDirty;
+
+  /// 标记缓存不可信，并使使用旧策略的清理失效。
+  static void markRetentionCacheDirty() {
+    _retentionCacheDirty = true;
+    bumpLearningRetentionPolicyRevision();
+  }
+
+  /// 确认缓存可信，保持当前读取捕获的策略修订号有效。
+  static void clearRetentionCacheDirty() {
+    _retentionCacheDirty = false;
+  }
+
+  /// 读取保留策略修订号，用于识别清理期间发生的设置变更。
+  static int get learningRetentionPolicyRevision =>
+      _learningRetentionPolicyRevision;
+
+  /// 使已读取旧策略的清理失效，在设置写入开始和结束时调用。
+  static void bumpLearningRetentionPolicyRevision() {
+    _learningRetentionPolicyRevision += 1;
+  }
+
   static const String noteMarkdownEnabledKey =
       'app_behavior.note_markdown_enabled';
+  static const String learningCompletedRetentionDaysKey =
+      'app_behavior.learning_completed_retention_days';
+  static const int defaultLearningCompletedRetentionDays = 14;
+  static const List<int> learningCompletedRetentionDayOptions = <int>[
+    0,
+    3,
+    7,
+    14,
+    30,
+  ];
+
+  /// 检查保留天数是否属于设置页支持的选项。
+  static bool isValidLearningCompletedRetentionDays(int days) =>
+      learningCompletedRetentionDayOptions.contains(days);
+
+  /// 将保留天数显示为设置页使用的文字。
+  static String learningCompletedRetentionLabel(int days) =>
+      days == 0 ? '不清理' : '$days 天后清理';
 
   /// 创建行为偏好服务；未传入读取器时使用设备上的 SharedPreferences。
   AppBehaviorPreferencesService({
@@ -71,6 +173,61 @@ class AppBehaviorPreferencesService {
   /// 只保存正文显示偏好，不改动任何笔记。
   Future<bool> saveNoteMarkdownEnabled(bool enabled) =>
       _saveBool(noteMarkdownEnabledKey, enabled);
+
+  /// 为设置页读取保留天数，存储不可用时也使用默认值。
+  Future<int> loadLearningCompletedRetentionDays() async =>
+      await tryLoadLearningCompletedRetentionDays() ??
+      defaultLearningCompletedRetentionDays;
+
+  /// 从可信缓存读取保留天数，存储不可用或无法恢复缓存时返回 null。
+  Future<int?> tryLoadLearningCompletedRetentionDays() async {
+    try {
+      final preferences = await _preferencesLoader();
+      if (_retentionCacheDirty) {
+        if (hasActiveRetentionPolicyWrite) return null;
+        // 恢复也会改写缓存，排队避免覆盖期间开始的新保存。
+        await _enqueueRetentionPolicyOperation(() async {
+          if (_retentionCacheDirty) {
+            await preferences.reload();
+            clearRetentionCacheDirty();
+          }
+        });
+      }
+      final days = preferences.get(learningCompletedRetentionDaysKey);
+      return days is int && isValidLearningCompletedRetentionDays(days)
+          ? days
+          : defaultLearningCompletedRetentionDays;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 串行保存保留天数，落盘或回滚期间阻止清理，成功后通知设置页。
+  Future<void> saveLearningCompletedRetentionDays(int days) {
+    if (!isValidLearningCompletedRetentionDays(days)) {
+      return Future<void>.error(ArgumentError.value(days, 'days'));
+    }
+    return runRetentionPolicyTransaction(() async {
+      final preferences = await _preferencesLoader();
+      try {
+        if (!await preferences.setInt(
+          learningCompletedRetentionDaysKey,
+          days,
+        )) {
+          throw StateError('无法保存学习清单自动清理设置');
+        }
+      } catch (error, stackTrace) {
+        try {
+          await preferences.reload();
+        } catch (_) {
+          markRetentionCacheDirty();
+        }
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+      clearRetentionCacheDirty();
+      changes.value++;
+    });
+  }
 
   /// 从本机读取布尔偏好；存储不可用时使用调用方指定的安全默认值。
   Future<bool> _loadBool(String key, {required bool defaultValue}) async {

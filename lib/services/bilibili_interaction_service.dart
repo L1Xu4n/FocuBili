@@ -279,6 +279,82 @@ class BilibiliInteractionService {
     );
   }
 
+  /// 在同一账号会话内逐页查找 UGC 合集，只有读完整份列表才确认未订阅。
+  Future<bool> loadCollectionSubscribedState(int seasonId) async {
+    if (seasonId <= 0) return false;
+    final session = await _openSession(requireCsrf: false);
+    const unknown = BilibiliInteractionException('无法确认合集订阅状态，请稍后重试。');
+    const pageSize = 20;
+    const maxPages = 100;
+    final seen = <(int, int)>{};
+    for (var page = 1; page <= maxPages; page++) {
+      final response = await _request(
+        Uri.https(_apiHost, '/x/v3/fav/folder/collected/list', {
+          'up_mid': session.accountMid.toString(),
+          'pn': page.toString(),
+          'ps': pageSize.toString(),
+          'platform': 'web',
+        }),
+        cookieHeader: session.cookieHeader,
+      );
+      if (!_matchesCurrentScope(session)) throw _staleSession;
+      final data = _parseData(response, strictIntCode: true);
+      if (data is! Map || !data.containsKey('list')) throw unknown;
+      final list = data['list'];
+      final count = data['count'];
+      final more = data['has_more'];
+      if (count != null && (count is! int || count < 0)) throw unknown;
+      if (more != null && more is! bool) throw unknown;
+      if (list == null && page == 1 && count == 0 && more != true) return false;
+      if (list is! List) throw unknown;
+      for (final item in list) {
+        if (item is! Map) throw unknown;
+        final type = item['type'];
+        final id = item['id'];
+        if (type is! int || id is! int || id <= 0) throw unknown;
+        if (type == 21 && id == seasonId) return true;
+        if (!seen.add((type, id))) throw unknown;
+      }
+      final hasMore =
+          more == true ||
+          (count is int && seen.length < count) ||
+          (more == null && count == null && list.length == pageSize);
+      if (!hasMore) return false;
+      if (list.isEmpty) throw unknown;
+    }
+    throw unknown;
+  }
+
+  /// 校验当前账号的写入权限，只在 B 站明确确认后完成合集订阅变更。
+  Future<void> setCollectionSubscribed({
+    required int seasonId,
+    required bool subscribe,
+  }) async {
+    if (seasonId <= 0) {
+      throw const BilibiliInteractionException('合集编号无效，无法修改订阅状态。');
+    }
+    final revision = CacheLifecycle.account.value;
+    final scope = CacheLifecycle.accountScope;
+    // 会话验证本身会请求 /nav，只读时先在本地终止。
+    await ensureAccountWritable();
+    if (revision != CacheLifecycle.account.value) throw _staleSession;
+    final session = await _openSession();
+    if (scope != 'guest' && scope != 'mid:${session.accountMid}') {
+      throw _staleSession;
+    }
+    await _postData(
+      Uri.https(
+        _apiHost,
+        subscribe ? '/x/v3/fav/season/fav' : '/x/v3/fav/season/unfav',
+      ),
+      session,
+      <String, String>{'season_id': seasonId.toString(), 'platform': 'web'},
+      requireExplicitCode: true,
+      strictIntCode: true,
+      missingCodeMessage: 'B 站未返回明确结果，请刷新合集页面查看。',
+    );
+  }
+
   /// 点赞或取消点赞指定视频，并在官方接口成功后返回。
   Future<void> setLiked({required int aid, required bool liked}) async {
     if (aid <= 0) {
@@ -618,8 +694,8 @@ class BilibiliInteractionService {
     );
   }
 
-  /// 打开已验证会话并提取 CSRF；未登录或 Cookie 不完整时不发起写请求。
-  Future<_InteractionSession> _openSession() async {
+  /// 打开已验证的账号会话，写入前还需从 Cookie 中取得 CSRF。
+  Future<_InteractionSession> _openSession({bool requireCsrf = true}) async {
     final session = await _authService.withVerifiedInteractionSession((
       mid,
       cookieHeader,
@@ -630,7 +706,7 @@ class BilibiliInteractionService {
       final csrf = match == null
           ? ''
           : Uri.decodeComponent(match.group(2)!.trim());
-      if (csrf.isEmpty) {
+      if (requireCsrf && csrf.isEmpty) {
         throw const BilibiliInteractionException('当前登录会话缺少安全校验信息，请重新登录。');
       }
       return _InteractionSession(
@@ -814,23 +890,30 @@ class BilibiliInteractionService {
     return rawData is Map ? Map<Object?, Object?>.from(rawData) : null;
   }
 
-  /// 请求 POST 接口并自动附加 csrf 与 csrf_token 字段。
   static const _staleSession = BilibiliInteractionException(
     '账号已切换，此次操作未提交。请重新打开后再试。',
   );
 
+  /// 读取本机账号只读设置，并在开启时抛出可展示的错误。
+  Future<void> ensureAccountWritable() async {
+    if (await _behaviorPreferencesService.loadAccountReadOnly()) {
+      throw const BilibiliInteractionException(
+        '账号只读已开启，请先在“设置 - 账号与隐私”中关闭后再操作。',
+      );
+    }
+  }
+
+  /// 附加 CSRF 字段发送 POST，并按调用方要求校验业务响应。
   Future<Map<Object?, Object?>> _postData(
     Uri endpoint,
     _InteractionSession session,
     Map<String, String> fields, {
     bool Function()? isCurrent,
     bool requireExplicitCode = false,
+    bool strictIntCode = false,
+    String? missingCodeMessage,
   }) async {
-    if (await _behaviorPreferencesService.loadAccountReadOnly()) {
-      throw const BilibiliInteractionException(
-        '账号只读已开启，请先在“设置 - 账号与隐私”中关闭后再操作。',
-      );
-    }
+    await ensureAccountWritable();
     // Recheck after the asynchronous read-only preference. Even a logout and
     // login into the same account invalidates a previously confirmed write.
     if (!_matchesCurrentScope(session)) throw _staleSession;
@@ -857,16 +940,20 @@ class BilibiliInteractionService {
     final Object? rawData = _parseData(
       response,
       requireExplicitCode: requireExplicitCode,
+      strictIntCode: strictIntCode,
+      missingCodeMessage: missingCodeMessage,
     );
     return rawData is Map
         ? Map<Object?, Object?>.from(rawData)
         : const <Object?, Object?>{};
   }
 
-  /// 校验 HTTP 和业务响应，只把稳定错误文字交给界面。
+  /// 校验 HTTP 和业务响应，严格校验时可指定缺少有效业务码的提示。
   Object? _parseData(
     BilibiliInteractionResponse response, {
     bool requireExplicitCode = false,
+    bool strictIntCode = false,
+    String? missingCodeMessage,
   }) {
     if (response.statusCode != HttpStatus.ok) {
       throw BilibiliInteractionException(
@@ -884,11 +971,15 @@ class BilibiliInteractionService {
     }
     final Map<Object?, Object?> root = Map<Object?, Object?>.from(decoded);
     final rawCode = root['code'];
-    if (requireExplicitCode &&
-        rawCode is! int &&
-        !(rawCode is String &&
-            int.tryParse(rawCode.trim(), radix: 10) != null)) {
-      throw const BilibiliInteractionException('B 站未返回明确结果，请重新打开收藏夹查看。');
+    final validCode =
+        rawCode is int ||
+        (!strictIntCode &&
+            rawCode is String &&
+            int.tryParse(rawCode.trim(), radix: 10) != null);
+    if ((requireExplicitCode || strictIntCode) && !validCode) {
+      throw BilibiliInteractionException(
+        missingCodeMessage ?? 'B 站未返回明确结果，请重新打开收藏夹查看。',
+      );
     }
     final int code = _readInteger(rawCode);
     if (code != 0) {

@@ -13,8 +13,10 @@ import '../../models/public_profile.dart';
 import '../../models/subscription.dart';
 import '../../models/video_preview.dart';
 import '../../models/playback_queue.dart';
+import '../../services/bilibili_interaction_service.dart';
 import '../../services/bilibili_public_content_service.dart';
 import '../../services/bilibili_service.dart';
+import '../../services/cache_lifecycle.dart';
 import '../../services/learning_list_service.dart';
 import '../../services/subscription_service.dart';
 import '../learning/learning_add_sheet.dart';
@@ -22,7 +24,7 @@ import '../subscriptions/subscription_updates_page.dart';
 
 /// 展示一个 UGC 合集中的独立视频列表，不把它解释为单视频分P。
 class CollectionDetailPage extends StatefulWidget {
-  /// 创建合集详情页，并允许测试注入公开内容与视频详情服务。
+  /// 创建合集详情页，可同时传入已知的 B 站订阅状态及其账号修订号。
   const CollectionDetailPage({
     super.key,
     required this.collection,
@@ -31,6 +33,10 @@ class CollectionDetailPage extends StatefulWidget {
     this.learningListService,
     this.subscriptionService,
     this.batchActions,
+    this.interactionService,
+    this.initialSubscribed,
+    this.initialSubscribedAccountRevision,
+    this.onBilibiliSubscriptionChanged,
   });
 
   final SubscriptionService? subscriptionService;
@@ -39,14 +45,22 @@ class CollectionDetailPage extends StatefulWidget {
   final BilibiliPublicContentService? publicContentService;
   final BilibiliService? videoService;
   final LearningListService? learningListService;
+  final BilibiliInteractionService? interactionService;
+  final bool? initialSubscribed;
+  final int? initialSubscribedAccountRevision;
+  final ValueChanged<bool>? onBilibiliSubscriptionChanged;
 
-  /// 从视频详情自带的 UGC 合集模型创建统一合集详情页。
+  /// 从视频详情的 UGC 合集创建详情页，并转交已知订阅状态和账号修订号。
   factory CollectionDetailPage.fromVideoCollection({
     Key? key,
     required VideoCollection collection,
     BilibiliPublicContentService? publicContentService,
     BilibiliService? videoService,
     LearningListService? learningListService,
+    BilibiliInteractionService? interactionService,
+    bool? initialSubscribed,
+    int? initialSubscribedAccountRevision,
+    ValueChanged<bool>? onBilibiliSubscriptionChanged,
   }) {
     return CollectionDetailPage(
       key: key,
@@ -73,6 +87,10 @@ class CollectionDetailPage extends StatefulWidget {
       publicContentService: publicContentService,
       videoService: videoService,
       learningListService: learningListService,
+      interactionService: interactionService,
+      initialSubscribed: initialSubscribed,
+      initialSubscribedAccountRevision: initialSubscribedAccountRevision,
+      onBilibiliSubscriptionChanged: onBilibiliSubscriptionChanged,
     );
   }
 
@@ -86,6 +104,12 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
   late final BilibiliPublicContentService _publicContentService;
   late final BilibiliService _videoService;
   late final LearningListService _learningListService;
+  late final BilibiliInteractionService _interactionService;
+  late bool _bilibiliSubscribed;
+  late bool _bilibiliSubscribedKnown;
+  bool _loadingBilibiliSubscription = false;
+  bool _subscriptionBusy = false;
+  int _subscriptionGeneration = 0;
   final VideoListSelection _selection = VideoListSelection();
   late final VideoBatchActions _batchActions;
   bool _batchBusy = false;
@@ -102,7 +126,7 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
   String? _addingBvid;
   Set<String> _learningListBvids = const <String>{};
 
-  /// 初始化服务、滚动监听，并读取合集第一页。
+  /// 初始化服务和监听，采纳有效的订阅初始值并查询当前账号状态。
   @override
   void initState() {
     super.initState();
@@ -110,6 +134,16 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
         widget.publicContentService ?? BilibiliHttpPublicContentService();
     _videoService = widget.videoService ?? BilibiliVideoInfoService();
     _learningListService = widget.learningListService ?? LearningListService();
+    _interactionService =
+        widget.interactionService ?? BilibiliInteractionService();
+    final initialRevision = widget.initialSubscribedAccountRevision;
+    final initialSubscribed = widget.initialSubscribed;
+    final trustedInitial =
+        initialSubscribed != null &&
+        initialRevision != null &&
+        initialRevision == CacheLifecycle.account.value;
+    _bilibiliSubscribed = trustedInitial ? initialSubscribed : false;
+    _bilibiliSubscribedKnown = trustedInitial;
     _batchActions =
         widget.batchActions ??
         VideoBatchActions(
@@ -117,8 +151,90 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
           videoService: _videoService,
         );
     _scrollController.addListener(_loadMoreNearBottom);
+    CacheLifecycle.account.addListener(_onSubscriptionAccountChanged);
     unawaited(_loadFirstPage());
     unawaited(_loadLearningListMembership());
+    unawaited(_loadBilibiliSubscribedState());
+  }
+
+  /// 清除上个账号的状态，并重新读取当前账号的合集订阅状态。
+  void _onSubscriptionAccountChanged() {
+    setState(() {
+      _subscriptionGeneration++;
+      _bilibiliSubscribed = false;
+      _bilibiliSubscribedKnown = false;
+      _loadingBilibiliSubscription = false;
+      _subscriptionBusy = false;
+    });
+    unawaited(_loadBilibiliSubscribedState());
+  }
+
+  /// 查询当前账号的订阅状态，用户主动重查时显示结果或错误。
+  Future<void> _loadBilibiliSubscribedState({bool surfaceError = false}) async {
+    if (widget.collection.id <= 0 ||
+        (!surfaceError &&
+            widget.interactionService == null &&
+            CacheLifecycle.accountScope == 'guest')) {
+      return;
+    }
+    final generation = _subscriptionGeneration;
+    setState(() => _loadingBilibiliSubscription = true);
+    try {
+      final subscribed = await _interactionService
+          .loadCollectionSubscribedState(widget.collection.id);
+      if (mounted && generation == _subscriptionGeneration) {
+        setState(() {
+          _bilibiliSubscribed = subscribed;
+          _bilibiliSubscribedKnown = true;
+        });
+        if (surfaceError) _showMessage('订阅状态已同步，请再次点击操作');
+      }
+    } on Object catch (error) {
+      if (mounted && generation == _subscriptionGeneration) {
+        setState(() => _bilibiliSubscribedKnown = false);
+        if (surfaceError) _showMessage(error.toString());
+      }
+    } finally {
+      if (mounted && generation == _subscriptionGeneration) {
+        setState(() => _loadingBilibiliSubscription = false);
+      }
+    }
+  }
+
+  /// 状态未知时先重查，状态已确认时同步订阅变更并通知来源页。
+  Future<void> _toggleBilibiliSubscription() async {
+    if (_loadingBilibiliSubscription ||
+        _subscriptionBusy ||
+        widget.collection.id <= 0) {
+      return;
+    }
+    final generation = ++_subscriptionGeneration;
+    setState(() => _subscriptionBusy = true);
+    try {
+      if (!_bilibiliSubscribedKnown) {
+        await _interactionService.ensureAccountWritable();
+        if (!mounted || generation != _subscriptionGeneration) return;
+        await _loadBilibiliSubscribedState(surfaceError: true);
+        return;
+      }
+      final subscribe = !_bilibiliSubscribed;
+      await _interactionService.setCollectionSubscribed(
+        seasonId: widget.collection.id,
+        subscribe: subscribe,
+      );
+      if (!mounted || generation != _subscriptionGeneration) return;
+      setState(() => _bilibiliSubscribed = subscribe);
+      widget.onBilibiliSubscriptionChanged?.call(subscribe);
+      _showMessage(subscribe ? '已订阅合集，并同步到 B 站' : '已取消 B 站合集订阅');
+    } on Object catch (error) {
+      if (mounted && generation == _subscriptionGeneration) {
+        _showMessage(error.toString());
+      }
+    } finally {
+      if (mounted && generation == _subscriptionGeneration) {
+        setState(() => _subscriptionBusy = false);
+      }
+    }
   }
 
   /// 读取本机学习清单中的 BV 集合，供合集条目右侧图标显示当前状态。
@@ -131,9 +247,10 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
     }
   }
 
-  /// 移除滚动监听并释放控制器。
+  /// 移除账号和滚动监听并释放控制器。
   @override
   void dispose() {
+    CacheLifecycle.account.removeListener(_onSubscriptionAccountChanged);
     _scrollController
       ..removeListener(_loadMoreNearBottom)
       ..dispose();
@@ -142,7 +259,8 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
 
   /// 首次或刷新时读取合集第一页，失败时仍保留接口自带的预览视频。
   Future<void> _loadFirstPage() async {
-    if (_selection.active) return;
+    // A refresh already dispatched during a save invalidates that save's source.
+    if (_selection.active && !_batchBusy) return;
     final generation = ++_dataGeneration;
     if (mounted) {
       setState(() {
@@ -337,19 +455,32 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
     }
   }
 
+  /// 保存当前合集的所选视频，并在合集切换或重新加载后让旧操作失效。
   Future<void> _saveSelected() async {
     if (_batchBusy || _selection.ids.isEmpty) return;
     final items = _videos
         .where((e) => _selection.ids.contains(e.bvid))
         .toList(growable: false);
     setState(() => _batchBusy = true);
+    final generation = _dataGeneration;
+    final collectionId = widget.collection.id;
+    final ownerMid = widget.collection.ownerMid;
+
+    // 确认异步操作仍属于发起时的合集和数据版本。
+    bool isCurrent() =>
+        mounted &&
+        generation == _dataGeneration &&
+        widget.collection.id == collectionId &&
+        widget.collection.ownerMid == ownerMid;
+
     try {
       final saved = await _batchActions.run(
         context,
         videos: items,
         ownerName: widget.collection.ownerName,
+        sourceIsCurrent: isCurrent,
       );
-      if (!mounted) return;
+      if (!isCurrent()) return;
       if (saved) {
         setState(_selection.end);
         await _loadLearningListMembership();
@@ -364,7 +495,39 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
       MediaQuery.sizeOf(context).width < 600 &&
       MediaQuery.textScalerOf(context).scale(14) >= 21;
 
-  /// 创建合集封面、标题、简介和真实视频数量头部。
+  /// 根据已确认的订阅状态显示按钮，查询或提交期间暂停点击。
+  Widget _buildBilibiliSubscriptionButton() {
+    const key = Key('collection-bilibili-subscribe-button');
+    if (_loadingBilibiliSubscription || _subscriptionBusy) {
+      return FilledButton.icon(
+        key: key,
+        onPressed: null,
+        icon: const SizedBox.square(
+          dimension: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        label: Text(_loadingBilibiliSubscription ? '同步中…' : '处理中…'),
+      );
+    }
+    if (_bilibiliSubscribedKnown && _bilibiliSubscribed) {
+      return FilledButton.tonalIcon(
+        key: key,
+        onPressed: _toggleBilibiliSubscription,
+        icon: const Icon(Icons.bookmark_added_rounded),
+        label: const Text('已订阅合集'),
+      );
+    }
+    return FilledButton.icon(
+      key: key,
+      onPressed: _toggleBilibiliSubscription,
+      icon: Icon(
+        _bilibiliSubscribedKnown ? Icons.bookmark_add_outlined : Icons.refresh,
+      ),
+      label: Text(_bilibiliSubscribedKnown ? '订阅合集' : '重查订阅状态'),
+    );
+  }
+
+  /// 创建合集封面、标题、简介、视频数量和 B 站订阅入口。
   Widget _buildHeader() {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -419,13 +582,17 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
               ),
             ),
           ],
+          if (widget.collection.id > 0) ...[
+            const SizedBox(height: 8),
+            Wrap(children: <Widget>[_buildBilibiliSubscriptionButton()]),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [
               Expanded(child: Text('视频列表', style: theme.textTheme.titleSmall)),
               if (_selection.active)
                 const SizedBox(height: 48)
-              else
+              else if (_videos.isNotEmpty)
                 TextButton.icon(
                   key: const Key('select-collection-videos'),
                   onPressed: _addingBvid != null || _openingBvid != null
@@ -621,24 +788,28 @@ class _CollectionDetailPageState extends State<CollectionDetailPage> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_videos.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const Icon(Icons.video_library_outlined, size: 48),
-              const SizedBox(height: 12),
-              Text(_errorMessage ?? '这个合集暂时没有可播放视频'),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                // 重试按钮函数重新读取合集第一页。
-                onPressed: _loadFirstPage,
-                child: const Text('重试'),
-              ),
-            ],
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: <Widget>[
+          _buildHeader(),
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Icon(Icons.video_library_outlined, size: 48),
+                const SizedBox(height: 12),
+                Text(_errorMessage ?? '这个合集暂时没有可播放视频'),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  // 重试按钮函数重新读取合集第一页。
+                  onPressed: _loadFirstPage,
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
           ),
-        ),
+        ],
       );
     }
     return DragSelectionRegion(

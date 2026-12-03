@@ -13,6 +13,7 @@ import '../../services/app_layout_preferences_service.dart';
 import '../../services/app_update_service.dart';
 import '../../services/focus_notification_service.dart';
 import '../../services/focus_preferences_service.dart';
+import '../../services/learning_list_service.dart';
 import '../../services/windows_clipboard_link_service.dart';
 import '../../platform/app_platform.dart';
 import 'app_theme_mode_controller.dart';
@@ -55,6 +56,7 @@ class PersonalizationSettingsPage extends StatefulWidget {
     this.focusNotificationService = const FocusNotificationService(),
     this.windowsClipboardPreferencesService,
     this.behaviorPreferencesService,
+    this.learningListService,
     this.appPlatform,
     this.showLayoutSettings = false,
   });
@@ -65,6 +67,7 @@ class PersonalizationSettingsPage extends StatefulWidget {
   final WindowsClipboardLinkPreferencesService?
   windowsClipboardPreferencesService;
   final AppBehaviorPreferencesService? behaviorPreferencesService;
+  final LearningListService? learningListService;
   final AppPlatform? appPlatform;
   final bool showLayoutSettings;
 
@@ -96,6 +99,8 @@ class _PersonalizationSettingsPageState
   bool _watchHistoryEnabled = true;
   bool _wbiSigningEnabled = false;
   bool _noteMarkdownEnabled = false;
+  int _learningCompletedRetentionDays =
+      AppBehaviorPreferencesService.defaultLearningCompletedRetentionDays;
   final TextEditingController _settingsSearch = TextEditingController();
   bool _savingBehaviorPreference = false;
   _SettingsLevel _settingsLevel = _SettingsLevel.overview;
@@ -133,6 +138,9 @@ class _PersonalizationSettingsPageState
         WindowsClipboardLinkPreferencesService();
     _behaviorPreferencesService =
         widget.behaviorPreferencesService ?? AppBehaviorPreferencesService();
+    AppBehaviorPreferencesService.changes.addListener(
+      _refreshLearningCompletedRetention,
+    );
     _fallbackUpdateController = AppUpdateController()
       ..addListener(_handleFallbackUpdateChanged);
     _fallbackThemeModeController = AppThemeModeController()
@@ -179,6 +187,8 @@ class _PersonalizationSettingsPageState
           widget.focusNotificationService.supportsDoNotDisturb
           ? await widget.focusNotificationService.hasDoNotDisturbAccess()
           : false;
+      final retentionDays = await _behaviorPreferencesService
+          .loadLearningCompletedRetentionDays();
       if (!mounted) {
         return;
       }
@@ -192,6 +202,7 @@ class _PersonalizationSettingsPageState
         _watchHistoryEnabled = watchHistoryEnabled;
         _wbiSigningEnabled = wbiSigningEnabled;
         _noteMarkdownEnabled = noteMarkdownEnabled;
+        _learningCompletedRetentionDays = retentionDays;
         _hasDoNotDisturbAccess = hasDoNotDisturbAccess;
         _loading = false;
       });
@@ -284,6 +295,73 @@ class _PersonalizationSettingsPageState
     saveValue: _behaviorPreferencesService.saveNoteMarkdownEnabled,
     failureMessage: '笔记 Markdown 设置保存失败，请稍后重试。',
   );
+
+  /// 在设置导入或重置后同步自动清理天数。
+  Future<void> _refreshLearningCompletedRetention() async {
+    final days = await _behaviorPreferencesService
+        .loadLearningCompletedRetentionDays();
+    if (mounted) setState(() => _learningCompletedRetentionDays = days);
+  }
+
+  /// 保存用户选中的保留时间，启用自动清理时立即检查已有任务。
+  Future<void> _chooseLearningCompletedRetention() async {
+    final days = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('学习清单已完成自动清理'),
+        children: [
+          for (final days
+              in AppBehaviorPreferencesService
+                  .learningCompletedRetentionDayOptions)
+            SimpleDialogOption(
+              key: Key('learning-completed-retention-option-$days'),
+              onPressed: () => Navigator.pop(dialogContext, days),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      AppBehaviorPreferencesService.learningCompletedRetentionLabel(
+                        days,
+                      ),
+                    ),
+                  ),
+                  if (days == _learningCompletedRetentionDays)
+                    const Icon(Icons.check),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || days == null || _savingBehaviorPreference) return;
+    setState(() => _savingBehaviorPreference = true);
+    try {
+      await _behaviorPreferencesService.saveLearningCompletedRetentionDays(
+        days,
+      );
+      if (mounted) setState(() => _learningCompletedRetentionDays = days);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('自动清理设置保存失败，请稍后重试。')));
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _savingBehaviorPreference = false);
+    }
+    if (days > 0) {
+      try {
+        await (widget.learningListService ??
+                LearningListService(
+                  behaviorPreferencesService: _behaviorPreferencesService,
+                ))
+            .cleanupExpiredCompletedEntries();
+      } catch (_) {
+        // 清理失败时保留已保存的设置，下次读取清单时再试。
+      }
+    }
+  }
 
   /// 保存前台剪贴板检测开关；失败时恢复原值并显示说明。
   Future<void> _setWindowsClipboardDetectionEnabled(bool enabled) async {
@@ -1068,7 +1146,7 @@ class _PersonalizationSettingsPageState
           onChanged: _savingBehaviorPreference ? null : _setAccountReadOnly,
           secondary: const Icon(Icons.lock_outline_rounded),
           title: const Text('账号只读'),
-          subtitle: const Text('开启后将无法进行点赞、投币、收藏等对账号写入的操作。'),
+          subtitle: const Text('开启后将无法进行点赞、投币、收藏、订阅合集等对账号写入的操作。'),
         ),
         SwitchListTile.adaptive(
           key: const Key('enable-search-history'),
@@ -1116,6 +1194,18 @@ class _PersonalizationSettingsPageState
       icon: Icons.play_circle_outline_rounded,
       title: '播放与专注',
       children: <Widget>[
+        ListTile(
+          key: const Key('learning-completed-retention-tile'),
+          leading: const Icon(Icons.auto_delete_outlined),
+          title: const Text('学习清单已完成自动清理'),
+          subtitle: Text(
+            '${AppBehaviorPreferencesService.learningCompletedRetentionLabel(_learningCompletedRetentionDays)} · 已完成不计入 ${LearningListService.maximumEntries} 条容量上限',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _savingBehaviorPreference
+              ? null
+              : _chooseLearningCompletedRetention,
+        ),
         _buildDefaultQualityTile(forWifi: true),
         _buildDefaultQualityTile(forWifi: false),
         ListTile(
@@ -1649,6 +1739,9 @@ class _PersonalizationSettingsPageState
   /// 释放独立页面的后备更新控制器和监听器。
   @override
   void dispose() {
+    AppBehaviorPreferencesService.changes.removeListener(
+      _refreshLearningCompletedRetention,
+    );
     _settingsSearch.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _fallbackUpdateController

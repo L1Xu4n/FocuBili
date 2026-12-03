@@ -4,6 +4,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <windows.h>
 #include <shellapi.h>
@@ -12,6 +13,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "window_geometry.h"
 
 namespace {
 
@@ -119,6 +121,7 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
+// Starts Flutter and connects the native channels for this window.
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
@@ -129,7 +132,7 @@ bool FlutterWindow::OnCreate() {
   // The size here must match the window dimensions to avoid unnecessary surface
   // creation / destruction in the startup path.
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
-      frame.right - frame.left, frame.bottom - frame.top, project_);
+      RectWidth(frame), RectHeight(frame), project_);
   // Ensure that basic setup of the controller was successful.
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
     return false;
@@ -137,7 +140,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   windows_experience_ = std::make_unique<WindowsExperience>(
-      GetHandle(), flutter_controller_->engine()->messenger());
+      GetHandle(), flutter_controller_->engine()->messenger(),
+      [this]() { OnWindowManagerReady(); });
 
   subscription_scheduler_channel_ = std::make_unique<
       flutter::MethodChannel<flutter::EncodableValue>>(
@@ -290,7 +294,10 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+// Clears startup DPI state and releases the window's channels and engine.
 void FlutterWindow::OnDestroy() {
+  window_manager_ready_ = false;
+  has_pending_early_dpi_ = false;
   KillTimer(GetHandle(), kSubscriptionTimer);
   subscription_timer_enabled_ = false;
   subscription_scheduler_channel_.reset();
@@ -307,12 +314,38 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
-LRESULT
+// Keeps normal window geometry out of native fullscreen transitions.
+bool FlutterWindow::IsFullscreenWindow() const {
+  return windows_experience_ && windows_experience_->IsFullscreenGeometryActive();
+}
+
+// Refreshes fullscreen geometry when the monitor or DPI has changed.
+void FlutterWindow::OnFullscreenGeometryRefresh(const RECT* preferred_rect) {
+  if (windows_experience_) {
+    windows_experience_->RefreshFullscreenGeometry(preferred_rect);
+  }
+}
+
 // 将 Windows 消息交给 Flutter，并在引擎销毁期或插件异常时安全回退到系统默认处理。
-FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
-                              WPARAM const wparam,
-                              LPARAM const lparam) noexcept {
+LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
+                                      WPARAM const wparam,
+                                      LPARAM const lparam) noexcept {
   try {
+    // Keep startup DPI messages away from window_manager until its HWND is bound.
+    if (message == WM_DPICHANGED && !window_manager_ready_) {
+      if (lparam != 0) {
+        pending_early_dpi_wparam_ = wparam;
+        pending_early_dpi_rect_ = *reinterpret_cast<const RECT*>(lparam);
+        has_pending_early_dpi_ = true;
+      }
+      return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+    }
+    // The plugin's cached DPI can lag behind the monitor during a move.
+    if (message == WM_GETMINMAXINFO) {
+      DefWindowProc(hwnd, message, wparam, lparam);
+      ApplyMinimumTrackSize(hwnd, lparam);
+      return 0;
+    }
     if (message == WM_TIMER && wparam == kSubscriptionTimer &&
         subscription_timer_enabled_ && subscription_scheduler_channel_) {
       subscription_scheduler_channel_->InvokeMethod(
@@ -322,12 +355,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       return 0;
     }
     if (windows_experience_) windows_experience_->OnWindowMessage(message, wparam);
+    // Observe size/move before plugins can consume the message.
+    if (message == WM_ENTERSIZEMOVE) {
+      OnEnterSizeMove();
+    } else if (message == WM_EXITSIZEMOVE) {
+      OnExitSizeMove(hwnd);
+    }
     // Give Flutter, including plugins, an opportunity to handle window messages.
     if (flutter_controller_) {
       std::optional<LRESULT> result =
           flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                         lparam);
-      if (result) {
+      // Apply Runner geometry after the engine observes the new DPI/display.
+      if (result && message != WM_DPICHANGED && message != WM_DISPLAYCHANGE) {
         return *result;
       }
     }
@@ -344,5 +384,32 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   } catch (...) {
     // Win32 窗口回调是 noexcept 边界；插件或引擎异常必须降级给系统处理，不能触发 std::terminate。
     return DefWindowProc(hwnd, message, wparam, lparam);
+  }
+}
+
+// Delivers the latest deferred DPI to Flutter, then corrects native bounds.
+void FlutterWindow::OnWindowManagerReady() {
+  window_manager_ready_ = true;
+  const HWND hwnd = GetHandle();
+  if (!std::exchange(has_pending_early_dpi_, false) || !flutter_controller_ ||
+      hwnd == nullptr || ::IsIconic(hwnd)) {
+    return;
+  }
+  const UINT current_dpi = ::GetDpiForWindow(hwnd);
+  const WPARAM replay_wparam =
+      current_dpi > 0 ? MAKEWPARAM(current_dpi, current_dpi)
+                      : pending_early_dpi_wparam_;
+  RECT replay_rect = pending_early_dpi_rect_;
+  RECT current_rect{};
+  if (::GetWindowRect(hwnd, &current_rect)) {
+    replay_rect = current_rect;
+  }
+  flutter_controller_->HandleTopLevelWindowProc(
+      hwnd, WM_DPICHANGED, replay_wparam,
+      reinterpret_cast<LPARAM>(&replay_rect));
+  if (IsFullscreenWindow()) {
+    OnFullscreenGeometryRefresh(nullptr);
+  } else if (!::IsZoomed(hwnd)) {
+    ClampToCurrentWorkArea(hwnd);
   }
 }

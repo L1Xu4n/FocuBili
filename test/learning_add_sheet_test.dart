@@ -126,14 +126,49 @@ void main() {
       ),
     ),
   );
-  testWidgets('98 tasks + all5 disabled, cancel unchanged, large text fits', (
+  const limit = LearningListService.maximumEntries;
+  const overLimitLabel = '超过$limit条上限';
+  for (final (active, completed) in [(limit, 5), (limit - 1, 15)]) {
+    testWidgets('$active 条未完成与 $completed 条已完成的加入容量', (tester) async {
+      final s = await service();
+      final initial = await s.addBatch([
+        for (var i = 1; i <= active + completed; i++)
+          LearningPartSelection(
+            video(i),
+            video(i).initialPart,
+            status: i <= active
+                ? LearningListStatus.notStarted
+                : LearningListStatus.completed,
+          ),
+      ]);
+      expect(initial.addedIds, hasLength(active + completed));
+      await tester.pumpWidget(host(s, count: 1));
+      await tester.tap(find.text('选择 P'));
+      await tester.pumpAndSettle();
+      expect(summary(1, limit - active), findsOneWidget);
+      if (active == limit) {
+        final confirm = tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, overLimitLabel),
+        );
+        expect(confirm.onPressed, isNull);
+      } else {
+        await tester.tap(find.widgetWithText(FilledButton, '确认加入'));
+        await tester.pumpAndSettle();
+        expect(summary(1, 1), findsNothing);
+      }
+      final entries = await s.loadEntries();
+      expect(LearningListService.activeEntryCount(entries), limit);
+      expect(entries, hasLength(limit + completed));
+    });
+  }
+  testWidgets('selecting all five with two slots left disables confirmation', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 740));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final s = await service();
     await s.addBatch([
-      for (var i = 1; i <= 98; i++)
+      for (var i = 1; i <= limit - 2; i++)
         LearningPartSelection(video(i), video(i).initialPart),
     ]);
     await tester.pumpWidget(host(s, scale: 1.6));
@@ -143,13 +178,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(summary(5, 2), findsOneWidget);
     final button = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '超过100条上限'),
+      find.widgetWithText(FilledButton, overLimitLabel),
     );
     expect(button.onPressed, isNull);
     expect(tester.takeException(), isNull);
     await tester.tap(find.widgetWithText(TextButton, '取消'));
     await tester.pumpAndSettle();
-    expect((await s.loadEntries()).length, 98);
+    expect(await s.loadEntries(), hasLength(limit - 2));
   });
   testWidgets(
     'all P appends in page order; repeating preserves existing state',
@@ -161,7 +196,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('全部 P'));
       await tester.pumpAndSettle();
-      expect(summary(4, 99), findsOneWidget);
+      expect(summary(4, limit - 1), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, '确认加入'));
       await tester.pumpAndSettle();
       expect((await s.loadEntries()).map((e) => e.partCid), [
@@ -225,7 +260,7 @@ void main() {
     final existing = (await s.loadEntries()).single;
     await open(tester, s);
 
-    expect(summary(1, 99), findsOneWidget);
+    expect(summary(1, limit), findsOneWidget);
     expect(find.textContaining('已存在'), findsNothing);
     expect(find.textContaining('保留学习进度'), findsNothing);
     expect(checked(tester, 1), isTrue); // Keep the existing default-P behavior.
@@ -283,7 +318,7 @@ void main() {
     await tester.tap(find.text('选择 P'));
     await tester.pumpAndSettle();
 
-    expect(summary(0, 98), findsOneWidget);
+    expect(summary(0, limit - 2), findsOneWidget);
     expect(checked(tester, 2), isTrue);
     expect(checked(tester, 4), isTrue);
     expect(find.textContaining('已存在'), findsNothing);
@@ -291,22 +326,22 @@ void main() {
 
     await tester.tap(optionCheckbox(1));
     await tester.pump();
-    expect(summary(1, 98), findsOneWidget);
+    expect(summary(1, limit - 2), findsOneWidget);
     await tester.tap(find.text('P4 第4课'));
     await tester.pump();
     expect(checked(tester, 4), isFalse);
-    expect(summary(1, 98), findsOneWidget);
+    expect(summary(1, limit - 2), findsOneWidget);
 
     await tester.tap(find.text('全部 P'));
     await tester.pump();
-    expect(summary(3, 98), findsOneWidget);
+    expect(summary(3, limit - 2), findsOneWidget);
     await tester.tap(find.text('清空选择'));
     await tester.pump();
-    expect(summary(0, 98), findsOneWidget);
+    expect(summary(0, limit - 2), findsOneWidget);
     expect(checked(tester, 2), isFalse);
     await tester.tap(find.text('当前 P'));
     await tester.pump();
-    expect(summary(0, 98), findsOneWidget);
+    expect(summary(0, limit - 2), findsOneWidget);
     expect(checked(tester, 2), isTrue);
     expect(checked(tester, 4), isTrue);
     expect(checked(tester, 1), isFalse);
@@ -339,7 +374,7 @@ void main() {
     await tester.tap(find.text('选择 P'));
     await tester.pumpAndSettle();
 
-    expect(summary(1, 100), findsOneWidget);
+    expect(summary(1, limit), findsOneWidget);
     expect(find.text('新增任务的学科分组'), findsOneWidget);
     expect(folderField.hitTestable(), findsOneWidget);
     expect(visibleFolderOptions(tester), ['']);
@@ -386,7 +421,7 @@ void main() {
 
       expect(find.text('未分组'), findsOneWidget);
       expect(visibleFolderOptions(tester), ['', math.id, physics.id]);
-      expect(summary(1, 99), findsOneWidget);
+      expect(summary(1, limit - 1), findsOneWidget);
       await tester.tap(folderField);
       await tester.pumpAndSettle();
       expect(find.text('数学').hitTestable(), findsOneWidget);
@@ -394,7 +429,7 @@ void main() {
       await tester.tap(find.text('数学').hitTestable());
       await tester.pumpAndSettle();
       expect(find.text('数学'), findsOneWidget);
-      expect(summary(1, 99), findsOneWidget);
+      expect(summary(1, limit - 1), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, '确认加入'));
       await tester.pumpAndSettle();
 
@@ -420,10 +455,10 @@ void main() {
         final lesson = partsVideo();
         await s.addParts(lesson, [lesson.parts[2]]);
         await open(tester, s);
-        expect(summary(1, 99), findsOneWidget);
+        expect(summary(1, limit - 1), findsOneWidget);
         TestGesture gesture = await longPressCheckbox(tester, 2, kind);
         expect(checked(tester, 2), isTrue);
-        expect(summary(2, 99), findsOneWidget);
+        expect(summary(2, limit - 1), findsOneWidget);
         final p5 = tester.getCenter(optionCheckbox(5));
         final p3 = tester.getCenter(optionCheckbox(3));
         await gesture.moveTo(p5);
@@ -431,18 +466,18 @@ void main() {
         expect([
           for (var p = 1; p <= 5; p++) checked(tester, p),
         ], everyElement(true));
-        expect(summary(4, 99), findsOneWidget);
+        expect(summary(4, limit - 1), findsOneWidget);
         await gesture.moveTo(p3);
         await gesture.up();
         await tester.pumpAndSettle();
         expect(checked(tester, 5), isTrue);
-        expect(summary(4, 99), findsOneWidget);
+        expect(summary(4, limit - 1), findsOneWidget);
 
         gesture = await longPressCheckbox(tester, 4, kind);
-        expect(summary(3, 99), findsOneWidget);
+        expect(summary(3, limit - 1), findsOneWidget);
         await gesture.moveTo(tester.getCenter(optionCheckbox(2)));
         await tester.pump();
-        expect(summary(2, 99), findsOneWidget);
+        expect(summary(2, limit - 1), findsOneWidget);
         await gesture.up();
         await tester.pumpAndSettle();
         expect(
@@ -467,7 +502,7 @@ void main() {
     final s = await service();
     final lesson = partsVideo();
     await s.addBatch([
-      for (var i = 1; i <= 98; i++)
+      for (var i = 1; i <= limit - 2; i++)
         LearningPartSelection(video(i), video(i).initialPart),
       LearningPartSelection(lesson, lesson.parts[3]),
     ]);
@@ -481,7 +516,9 @@ void main() {
     await tester.pump();
     expect(
       tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '超过100条上限'))
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, overLimitLabel),
+          )
           .onPressed,
       isNull,
     );
@@ -491,7 +528,7 @@ void main() {
     await tester.tap(confirm);
     await tester.pumpAndSettle();
     final entries = await s.loadEntries();
-    expect(entries.length, 100);
+    expect(entries, hasLength(limit));
     expect(
       entries
           .where((entry) => entry.bvid == lesson.bvid)
@@ -721,7 +758,7 @@ void main() {
     expect(await learning.loadEntries(), isEmpty);
     await tester.tap(find.text('全部 P'));
     await tester.pumpAndSettle();
-    expect(summary(10, 100), findsOneWidget);
+    expect(summary(10, limit), findsOneWidget);
     await tester.tap(find.widgetWithText(FilledButton, '确认加入'));
     await tester.pumpAndSettle();
     final entries = await learning.loadEntries();

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.9.0+32
+version: 1.9.1+33
 
 # Signed preview builds use a separate counter from the stable application.
 focubili_beta_build_number: 2038
@@ -162,7 +162,7 @@ msix_config:
   display_name: 焦点哔哩
   publisher_display_name: L1Xu4n
   identity_name: com.focubili.app
-  msix_version: 1.9.0.32
+  msix_version: 1.9.1.33
   logo_path: assets/icon/focubili_icon.png
   trim_logo: false
   capabilities: internetClient
@@ -170,7 +170,7 @@ msix_config:
   architecture: x64
   os_min_version: 10.0.17763.0
   output_path: build/windows/x64/installer
-  output_name: FocuBili-v1.9.0-windows-x64
+  output_name: FocuBili-v1.9.1-windows-x64
   store: false
   install_certificate: false
   toast_activator:

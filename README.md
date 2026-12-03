@@ -22,7 +22,7 @@
 
 ## 下载与安装
 
-**[下载最新正式版](https://github.com/L1Xu4n/FocuBili/releases/latest)** · [v1.9.0 更新说明](docs/RELEASE_NOTES_v1.9.0.md) · [反馈问题](https://github.com/L1Xu4n/FocuBili/issues)
+**[下载最新正式版](https://github.com/L1Xu4n/FocuBili/releases/latest)** · [v1.9.1 更新说明](docs/RELEASE_NOTES_v1.9.1.md) · [反馈问题](https://github.com/L1Xu4n/FocuBili/issues)
 
 在 Release 页按设备选择安装包：
 
@@ -105,7 +105,7 @@ Android / Windows / Apple 使用 Flutter 3.44.6，Linux 使用 Flutter 3.47.5；
 ```bash
 git clone https://github.com/L1Xu4n/FocuBili.git
 cd FocuBili
-git checkout v1.8.0
+git checkout v1.9.1
 flutter pub get
 flutter analyze
 flutter test
@@ -129,7 +129,7 @@ flutter build windows --release
 
 提交修改前请阅读 [贡献指南](CONTRIBUTING.md)，PR 目标为 `dev`。目录结构和第三方依赖可从 `lib/`、`packages/`、`third_party/` 与 `tool/` 查看；首次安装展示的完整声明见 [用户须知与使用协议](docs/USER_AGREEMENT.md)。
 
-发布说明中供 App 展示的摘要格式见 [v1.9.0 更新说明](docs/RELEASE_NOTES_v1.9.0.md)。以往更新见 [v1.7.1](docs/RELEASE_NOTES_v1.7.1.md)、[v1.7.0](docs/RELEASE_NOTES_v1.7.0.md) 和 [全部 Releases](https://github.com/L1Xu4n/FocuBili/releases)。
+发布说明中供 App 展示的摘要格式见 [v1.9.1 更新说明](docs/RELEASE_NOTES_v1.9.1.md)。以往更新见 [v1.9.0](docs/RELEASE_NOTES_v1.9.0.md)、[v1.7.1](docs/RELEASE_NOTES_v1.7.1.md)、[v1.7.0](docs/RELEASE_NOTES_v1.7.0.md) 和 [全部 Releases](https://github.com/L1Xu4n/FocuBili/releases)。
 
 ## 致谢
 

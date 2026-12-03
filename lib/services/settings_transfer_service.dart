@@ -25,7 +25,15 @@ class SettingsTransferService {
   });
   final Future<SharedPreferences> Function() preferencesLoader;
   final SettingsRuntimeAdapter runtimeAdapter;
-  static Future<void> _writes = Future.value();
+  static int _activeTransactions = 0;
+
+  /// 表示仍有排队、写入或回滚中的设置事务。
+  static bool get hasActiveTransaction => _activeTransactions > 0;
+
+  /// 等到共享策略队列排空，事务错误仍由发起操作的调用方接收。
+  static Future<void> waitForPendingTransactions() =>
+      AppBehaviorPreferencesService.waitForPendingRetentionPolicyWrites();
+
   static const maximumBytes = 2 * 1024 * 1024;
   static const _schema = <String, _SettingType>{
     'app_behavior.account_read_only': _SettingType.boolean,
@@ -33,6 +41,8 @@ class SettingsTransferService {
     'app_behavior.watch_history_enabled': _SettingType.boolean,
     'app_behavior.wbi_signing_enabled': _SettingType.boolean,
     AppBehaviorPreferencesService.noteMarkdownEnabledKey: _SettingType.boolean,
+    AppBehaviorPreferencesService.learningCompletedRetentionDaysKey:
+        _SettingType.integer,
     VideoTagPreferences.key: _SettingType.text,
     'appearance.theme_mode': _SettingType.text,
     'appearance.theme_color': _SettingType.integer,
@@ -76,7 +86,7 @@ class SettingsTransferService {
 
   /// 仅导出明确支持的设置，保留格式版本供将来升级兼容。
   Future<String> exportSettings() async {
-    await _writes;
+    await waitForPendingTransactions();
     final preferences = await preferencesLoader();
     final values = <String, Object>{};
     for (final key in _schema.keys) {
@@ -151,11 +161,18 @@ class SettingsTransferService {
   Future<void> resetSettings() =>
       _enqueue(() => _apply({for (final key in _schema.keys) key: null}));
 
-  /// 串行化导入和重置，前一次失败不会阻止下一次恢复操作。
+  /// 将导入和重置与直接保存保留策略放进同一事务队列。
   Future<void> _enqueue(Future<void> Function() operation) {
-    final result = _writes.then((_) => operation());
-    _writes = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return result;
+    _activeTransactions++;
+    return AppBehaviorPreferencesService.runRetentionPolicyTransaction(
+      () async {
+        try {
+          await operation();
+        } finally {
+          _activeTransactions--;
+        }
+      },
+    );
   }
 
   /// 检查白名单、基础类型以及带 JSON 配置的结构，阻止损坏数据进入现有读取服务。
@@ -180,6 +197,13 @@ class SettingsTransferService {
       null => false,
     };
     if (!valid) throw const FormatException('设置类型或范围不正确');
+    if (key ==
+            AppBehaviorPreferencesService.learningCompletedRetentionDaysKey &&
+        !AppBehaviorPreferencesService.isValidLearningCompletedRetentionDays(
+          value as int,
+        )) {
+      throw const FormatException('学习清单已完成保留天数无效');
+    }
     if (key == DeviceSettingsRuntimeAdapter.imageCapacityKey &&
         (value as int) >
             ImageResourceCache.capacities.reduce(math.max) * 1024 * 1024) {
@@ -331,9 +355,13 @@ class SettingsTransferService {
     }
   }
 
-  /// 保存一组设置并检查平台返回值，失败时尽力恢复全部旧值并报告状态。
+  /// 使用可信的旧值保存设置，写入失败时尝试恢复快照。
   Future<void> _apply(Map<String, Object?> values) async {
     final preferences = await preferencesLoader();
+    if (AppBehaviorPreferencesService.isRetentionCacheDirty) {
+      await preferences.reload();
+      AppBehaviorPreferencesService.clearRetentionCacheDirty();
+    }
     final runtime = {
       for (final entry in values.entries)
         if (DeviceSettingsRuntimeAdapter.keys.contains(entry.key))
@@ -348,6 +376,9 @@ class SettingsTransferService {
     final oldRuntime = runtime.isEmpty
         ? <String, Object>{}
         : await runtimeAdapter.readSettings();
+    final writesRetentionPolicy = regular.containsKey(
+      AppBehaviorPreferencesService.learningCompletedRetentionDaysKey,
+    );
     try {
       for (final entry in regular.entries) {
         if (!await _write(preferences, entry.key, entry.value)) {
@@ -355,25 +386,30 @@ class SettingsTransferService {
         }
       }
       if (runtime.isNotEmpty) await runtimeAdapter.writeSettings(runtime);
+      if (writesRetentionPolicy) {
+        AppBehaviorPreferencesService.clearRetentionCacheDirty();
+      }
       if (regular.containsKey(VideoTagPreferences.key)) {
         VideoTagPreferences.changes.value++;
       }
       if (regular.containsKey(
-        AppBehaviorPreferencesService.noteMarkdownEnabledKey,
-      )) {
+            AppBehaviorPreferencesService.noteMarkdownEnabledKey,
+          ) ||
+          writesRetentionPolicy) {
         AppBehaviorPreferencesService.changes.value++;
       }
     } catch (_) {
-      var restored = true;
+      var preferencesRestored = true;
       for (final entry in old.entries) {
         try {
           if (!await _write(preferences, entry.key, entry.value)) {
-            restored = false;
+            preferencesRestored = false;
           }
         } catch (_) {
-          restored = false;
+          preferencesRestored = false;
         }
       }
+      var restored = preferencesRestored;
       if (runtime.isNotEmpty) {
         try {
           await runtimeAdapter.writeSettings({
@@ -383,7 +419,15 @@ class SettingsTransferService {
           restored = false;
         }
       }
-      await preferences.reload();
+      try {
+        await preferences.reload();
+      } catch (_) {
+        AppBehaviorPreferencesService.markRetentionCacheDirty();
+        rethrow;
+      }
+      if (!preferencesRestored) {
+        AppBehaviorPreferencesService.markRetentionCacheDirty();
+      }
       throw StateError(restored ? '保存失败，已恢复原设置' : '保存与恢复未全部成功，请检查设置后重试');
     }
   }
