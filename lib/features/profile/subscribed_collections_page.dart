@@ -8,23 +8,27 @@ import '../../core/layout/adaptive_two_column_list.dart';
 import '../../models/account_collection.dart';
 import '../../models/public_profile.dart';
 import '../../services/bilibili_account_data_service.dart';
+import '../../services/bilibili_interaction_service.dart';
 import '../../services/bilibili_public_content_service.dart';
 import '../../services/bilibili_service.dart';
+import '../../services/cache_lifecycle.dart';
 import 'collection_detail_page.dart';
 
 /// “我的订阅”只展示当前账号订阅的 UGC 合集，不展示关注的 UP 主。
 class SubscribedCollectionsPage extends StatefulWidget {
-  /// 创建订阅合集页，并允许测试注入账号与公开内容服务。
+  /// 创建订阅合集页，支持注入账号、公开内容和互动服务。
   const SubscribedCollectionsPage({
     super.key,
     this.accountDataService,
     this.publicContentService,
     this.videoService,
+    this.interactionService,
   });
 
   final BilibiliAccountDataService? accountDataService;
   final BilibiliPublicContentService? publicContentService;
   final BilibiliService? videoService;
+  final BilibiliInteractionService? interactionService;
 
   /// 创建管理订阅合集分页和导航的状态。
   @override
@@ -43,9 +47,11 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
   AccountDataPage<SubscribedCollection>? _page;
   bool _loading = true;
   bool _loadingMore = false;
+  int _loadGeneration = 0;
+  late int _loadedAccountRevision;
   String _searchQuery = '';
 
-  /// 初始化服务、滚动监听，并读取订阅合集第一页。
+  /// 初始化服务、滚动及账号监听，并读取订阅合集第一页。
   @override
   void initState() {
     super.initState();
@@ -55,12 +61,14 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
         widget.publicContentService ?? BilibiliHttpPublicContentService();
     _videoService = widget.videoService ?? BilibiliVideoInfoService();
     _scrollController.addListener(_loadMoreNearBottom);
+    CacheLifecycle.account.addListener(_handleAccountChanged);
     unawaited(_loadFirstPage());
   }
 
-  /// 移除滚动监听并释放控制器。
+  /// 移除账号和滚动监听并释放控制器。
   @override
   void dispose() {
+    CacheLifecycle.account.removeListener(_handleAccountChanged);
     _scrollController
       ..removeListener(_loadMoreNearBottom)
       ..dispose();
@@ -68,14 +76,41 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
     super.dispose();
   }
 
-  /// 读取第 1 页订阅合集；刷新失败时保留已有成功列表。
-  Future<void> _loadFirstPage() async {
-    if (mounted) {
-      setState(() => _loading = true);
+  /// 使旧账号的请求失效，清除列表和错误提示，重新加载当前账号。
+  void _handleAccountChanged() {
+    setState(() {
+      _loadGeneration++;
+      _collections = const <SubscribedCollection>[];
+      _page = null;
+      _loadingMore = false;
+    });
+    ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+    unawaited(_loadFirstPage());
+  }
+
+  /// 读取一页合集，将请求抛出的异常转为标准的可重试结果。
+  Future<AccountDataPage<SubscribedCollection>> _requestPage(int page) async {
+    try {
+      return await _accountDataService.loadSubscribedCollections(page: page);
+    } on Object {
+      return AccountDataPage<SubscribedCollection>.unavailable(page: page);
     }
-    final AccountDataPage<SubscribedCollection> result =
-        await _accountDataService.loadSubscribedCollections();
-    if (!mounted) {
+  }
+
+  /// 读取当前账号的第一页，刷新失败时保留同一账号上次成功的列表。
+  Future<void> _loadFirstPage() async {
+    final generation = ++_loadGeneration;
+    final requestRevision = CacheLifecycle.account.value;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _loadingMore = false;
+      });
+    }
+    final result = await _requestPage(1);
+    if (!mounted ||
+        generation != _loadGeneration ||
+        requestRevision != CacheLifecycle.account.value) {
       return;
     }
     final bool keepPrevious = !result.isSuccess && _collections.isNotEmpty;
@@ -84,6 +119,7 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
       if (result.isSuccess) {
         _collections = result.items;
         _page = result;
+        _loadedAccountRevision = requestRevision;
       } else if (!keepPrevious) {
         _collections = const <SubscribedCollection>[];
         _page = result;
@@ -101,21 +137,23 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
     }
   }
 
-  /// 读取下一页订阅合集并按合集编号去重合并。
+  /// 读取当前账号的下一页订阅合集并按合集编号去重合并。
   Future<void> _loadMore() async {
     final AccountDataPage<SubscribedCollection>? current = _page;
-    if (_loadingMore ||
+    if (_loading ||
+        _loadingMore ||
         current == null ||
         !current.isSuccess ||
         !current.hasMore) {
       return;
     }
+    final generation = _loadGeneration;
+    final requestRevision = CacheLifecycle.account.value;
     setState(() => _loadingMore = true);
-    final AccountDataPage<SubscribedCollection> result =
-        await _accountDataService.loadSubscribedCollections(
-          page: current.page + 1,
-        );
-    if (!mounted) {
+    final result = await _requestPage(current.page + 1);
+    if (!mounted ||
+        generation != _loadGeneration ||
+        requestRevision != CacheLifecycle.account.value) {
       return;
     }
     setState(() => _loadingMore = false);
@@ -126,6 +164,7 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
     setState(() {
       _collections = _mergeCollections(_collections, result.items);
       _page = result;
+      _loadedAccountRevision = requestRevision;
     });
   }
 
@@ -143,32 +182,44 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
     ]);
   }
 
-  /// 将账号订阅资料转换成公开合集资料并打开详情页。
-  Future<void> _openCollection(SubscribedCollection item) async {
+  /// 打开合集详情，仅用当前账号的列表预填订阅状态，变更后返回刷新。
+  Future<void> _openCollection(SubscribedCollection item, int revision) async {
     if (item.ownerMid <= 0) {
       _showMessage('这个合集缺少 UP 主编号，暂时无法读取详情。');
       return;
     }
+    var changed = false;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        // 合集详情构建函数只读取公开视频列表，不执行取消订阅等写操作。
-        builder: (BuildContext context) => CollectionDetailPage(
-          collection: CreatorCollection(
-            id: item.id,
-            ownerMid: item.ownerMid,
-            ownerName: item.ownerName,
-            ownerAvatarUrl: item.ownerAvatarUrl,
-            title: item.title,
-            coverUrl: item.coverUrl,
-            description: item.description,
-            totalCount: item.videoCount,
-            previewVideos: const <CreatorVideo>[],
-          ),
-          publicContentService: _publicContentService,
-          videoService: _videoService,
-        ),
+        builder: (BuildContext context) {
+          final useInitialState =
+              CacheLifecycle.account.value == revision &&
+              _loadedAccountRevision == revision;
+          return CollectionDetailPage(
+            collection: CreatorCollection(
+              id: item.id,
+              ownerMid: item.ownerMid,
+              ownerName: item.ownerName,
+              ownerAvatarUrl: item.ownerAvatarUrl,
+              title: item.title,
+              coverUrl: item.coverUrl,
+              description: item.description,
+              totalCount: item.videoCount,
+              previewVideos: const <CreatorVideo>[],
+            ),
+            publicContentService: _publicContentService,
+            videoService: _videoService,
+            interactionService: widget.interactionService,
+            initialSubscribed: useInitialState ? true : null,
+            initialSubscribedAccountRevision: useInitialState ? revision : null,
+            onBilibiliSubscriptionChanged: (_) => changed = true,
+          );
+        },
       ),
     );
+    if (changed && mounted) {
+      await _loadFirstPage();
+    }
   }
 
   /// 显示统一三秒提示，不更改订阅关系。
@@ -307,8 +358,9 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
     );
   }
 
-  /// 创建订阅合集卡片列表和自动分页底部加载器。
+  /// 创建带账号修订号的订阅卡片列表和自动分页加载器。
   Widget _buildList() {
+    final revision = _loadedAccountRevision;
     final List<SubscribedCollection> visibleCollections =
         _filteredCollections();
     final Widget footer =
@@ -341,8 +393,8 @@ class _SubscribedCollectionsPageState extends State<SubscribedCollectionsPage> {
             margin: EdgeInsets.zero,
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              // 订阅合集卡点击函数进入只读合集详情。
-              onTap: () => unawaited(_openCollection(item)),
+              // 点击订阅合集卡可打开详情。
+              onTap: () => unawaited(_openCollection(item, revision)),
               child: Row(
                 children: <Widget>[
                   _buildCover(item),

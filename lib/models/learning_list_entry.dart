@@ -38,6 +38,7 @@ class LearningListEntry {
     required this.status,
     required this.addedAt,
     required this.updatedAt,
+    this.completedAt,
     this.sortOrder = 0,
     this.folderId,
     this.extraFields = const {},
@@ -79,6 +80,14 @@ class LearningListEntry {
   /// 最近一次更新进度、状态或排序的本机时间。
   final DateTime updatedAt;
 
+  /// 最近一次标为已完成的本机时间。
+  final DateTime? completedAt;
+
+  /// 旧版已完成任务没有完成时间时，使用最后更新时间。
+  DateTime? get effectiveCompletedAt => status == LearningListStatus.completed
+      ? (completedAt ?? updatedAt)
+      : null;
+
   /// 用户为学习顺序设置的数字；数值越小，未完成任务越靠前。
   final int sortOrder;
 
@@ -101,6 +110,7 @@ class LearningListEntry {
     'status',
     'addedAt',
     'updatedAt',
+    'completedAt',
     'sortOrder',
     'folderId',
   };
@@ -127,6 +137,8 @@ class LearningListEntry {
     LearningListStatus? status,
     DateTime? addedAt,
     DateTime? updatedAt,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
     int? sortOrder,
     String? folderId,
     bool clearFolder = false,
@@ -145,6 +157,7 @@ class LearningListEntry {
       status: status ?? this.status,
       addedAt: addedAt ?? this.addedAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
       sortOrder: sortOrder ?? this.sortOrder,
       folderId: clearFolder ? null : folderId ?? this.folderId,
       extraFields: extraFields ?? this.extraFields,
@@ -168,6 +181,8 @@ class LearningListEntry {
       'status': status.name,
       'addedAt': addedAt.toUtc().toIso8601String(),
       'updatedAt': updatedAt.toUtc().toIso8601String(),
+      if (completedAt != null)
+        'completedAt': completedAt!.toUtc().toIso8601String(),
       'sortOrder': sortOrder,
       'folderId': ?folderId,
     };
@@ -187,6 +202,7 @@ class LearningListEntry {
     final Object? status = json['status'];
     final Object? addedAt = json['addedAt'];
     final Object? updatedAt = json['updatedAt'];
+    final Object? completedAt = json['completedAt'];
     final Object? sortOrder = json['sortOrder'];
     if (bvid is! String ||
         title is! String ||
@@ -249,6 +265,9 @@ class LearningListEntry {
       status: parsedStatus,
       addedAt: parsedAddedAt.toLocal(),
       updatedAt: parsedUpdatedAt.toLocal(),
+      completedAt: completedAt is String
+          ? DateTime.tryParse(completedAt)?.toLocal()
+          : null,
       sortOrder: normalizedSortOrder,
       folderId:
           json['folderId'] is String &&
@@ -275,6 +294,7 @@ class LearningListEntry {
         status == other.status &&
         addedAt == other.addedAt &&
         updatedAt == other.updatedAt &&
+        completedAt == other.completedAt &&
         sortOrder == other.sortOrder &&
         folderId == other.folderId &&
         _extraFieldsJson == other._extraFieldsJson;
@@ -295,6 +315,7 @@ class LearningListEntry {
     status,
     addedAt,
     updatedAt,
+    completedAt,
     sortOrder,
     folderId,
     _extraFieldsJson,

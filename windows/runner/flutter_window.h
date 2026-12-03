@@ -23,10 +23,22 @@ class FlutterWindow : public Win32Window {
   // Win32Window:
   bool OnCreate() override;
   void OnDestroy() override;
+  // Routes geometry ownership to the native fullscreen state.
+  bool IsFullscreenWindow() const override;
+  // Reapplies fullscreen bounds after the engine handles display messages.
+  void OnFullscreenGeometryRefresh(const RECT* preferred_rect = nullptr) override;
   LRESULT MessageHandler(HWND window, UINT const message, WPARAM const wparam,
                          LPARAM const lparam) noexcept override;
 
  private:
+  // Replays the latest startup DPI message once the plugin has its HWND.
+  void OnWindowManagerReady();
+
+  bool window_manager_ready_ = false;
+  bool has_pending_early_dpi_ = false;
+  WPARAM pending_early_dpi_wparam_ = 0;
+  RECT pending_early_dpi_rect_{};
+
   static constexpr UINT_PTR kSubscriptionTimer = 0xF0C08;
   int64_t subscription_generation_ = 0;
   bool subscription_timer_enabled_ = false;

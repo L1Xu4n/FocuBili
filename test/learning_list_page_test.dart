@@ -16,6 +16,7 @@ import 'package:focubili/models/learning_list_entry.dart';
 import 'package:focubili/models/video_preview.dart';
 import 'package:focubili/services/bilibili_auth_service.dart';
 import 'package:focubili/services/learning_list_service.dart';
+import 'learning_batch_test.dart' show video;
 
 /// 创建没有远程封面的单P测试视频，保证清单页面测试不依赖网络图片加载。
 VideoPreview _learningVideo() {
@@ -94,7 +95,7 @@ void main() {
   });
 
   testWidgets('最近加入优先持久化，分组和搜索生效，且不会改手动顺序', (tester) async {
-    final service = await _learningListService();
+    final service = LearningListService(clock: () => DateTime(2026, 11, 20));
     final folder = (await service.createFolder('数学')).folders.single;
     final prefs = await SharedPreferences.getInstance();
     const storage = 'focubili_learning_list_v2';
@@ -255,6 +256,80 @@ void main() {
     expect(
       (await service.loadEntries()).single.status,
       LearningListStatus.learning,
+    );
+  });
+
+  testWidgets('清单满额时单条和批量重开均提示容量并保留完成态', (tester) async {
+    const completedId = LearningListService.maximumEntries + 1;
+    final service = LearningListService();
+    await service.addBatch([
+      for (var id = 1; id <= completedId; id++)
+        LearningPartSelection(
+          video(id),
+          video(id).initialPart,
+          status: id == completedId
+              ? LearningListStatus.completed
+              : LearningListStatus.notStarted,
+        ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(home: LearningListPage(learningListService: service)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('search-learning-list')));
+    await tester.pump();
+    await tester.enterText(
+      find.byKey(const Key('learning-list-search-field')),
+      '课程$completedId',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('learning-status-BV$completedId:$completedId')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('未开始').last);
+    await tester.pumpAndSettle();
+    final capacity = find.text(const LearningListCapacityException().message);
+    expect(capacity, findsOneWidget);
+    expect(
+      (await service.loadEntries()).last.status,
+      LearningListStatus.completed,
+    );
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.longPress(
+      find.byKey(const Key('learning-list-BV$completedId:$completedId')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标为学习中'));
+    await tester.pumpAndSettle();
+    expect(capacity, findsOneWidget);
+    expect(
+      (await service.loadEntries()).last.status,
+      LearningListStatus.completed,
+    );
+  });
+
+  testWidgets('进入学习清单自动清理到期记录并保留其他任务', (tester) async {
+    var now = DateTime(2026, 11, 1);
+    final service = LearningListService(clock: () => now);
+    await service.addVideo(video(1), status: LearningListStatus.completed);
+    await service.addVideo(video(2));
+    now = now.add(const Duration(days: 1));
+    await service.addVideo(video(3), status: LearningListStatus.completed);
+    now = now.add(const Duration(days: 13));
+    await tester.pumpWidget(
+      MaterialApp(home: LearningListPage(learningListService: service)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('课程1'), findsNothing);
+    expect(find.text('课程2'), findsOneWidget);
+    expect(find.text('课程3'), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getString('focubili_learning_list_v2'),
+      isNot(contains('BV1')),
     );
   });
 

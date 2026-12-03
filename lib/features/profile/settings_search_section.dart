@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 /// 设置的补充别名；页面标题和说明由组件自动读取，不依赖这张表登记。
 final _settingsAliases = <Key, String>{
-  Key('enable-account-read-only'): '账号只读 点赞 投币 收藏 隐私',
+  Key('enable-account-read-only'): '账号只读 点赞 投币 收藏 隐私 订阅合集',
+  Key('learning-completed-retention-tile'):
+      '学习清单 已完成 自动清理 保留天数 不清理 3天 7天 14天 30天',
   Key('enable-search-history'): '启用搜索记录 隐私',
   Key('enable-watch-history'): '启用观看记录 观看进度 隐私',
   Key('enable-windows-clipboard-link-detection'): '检测剪贴板中的 B站链接 粘贴',

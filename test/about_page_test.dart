@@ -140,8 +140,8 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '焦点哔哩',
       packageName: 'com.focubili.app',
-      version: '1.9.0',
-      buildNumber: '32',
+      version: '1.9.1',
+      buildNumber: '33',
       buildSignature: '',
     );
     final controller = AppUpdateController(
@@ -152,8 +152,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: AboutPage(controller: controller)),
     );
-    expect(find.text('版本 1.9.0+32'), findsOneWidget);
-    expect(controller.result.currentVersion, '1.9.0+32');
+    expect(find.text('版本 1.9.1+33'), findsOneWidget);
+    expect(controller.result.currentVersion, '1.9.1+33');
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
   });

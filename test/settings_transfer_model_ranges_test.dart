@@ -42,6 +42,29 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('学习清单只允许导入五种整数保留天数', () async {
+    const key = AppBehaviorPreferencesService.learningCompletedRetentionDaysKey;
+    const service = SettingsTransferService();
+    final prefs = await SharedPreferences.getInstance();
+    for (final value in [0, 3, 7, 14, 30]) {
+      final settings = service.parseSettings(_file({key: value}));
+      await service.importSettings(settings);
+      expect(prefs.getInt(key), value);
+    }
+    for (final value in [-1, 1, 15, 99, true, '7', 3.0]) {
+      expect(
+        () => service.parseSettings(_file({key: value})),
+        throwsFormatException,
+        reason: '非法保留天数 $value',
+      );
+      await expectLater(
+        service.importSettings({key: value}),
+        throwsFormatException,
+      );
+      expect(prefs.getInt(key), 30);
+    }
+  });
+
   final bad = <String, Object>{
     'playback_preferences.speeds': ['1', '0.25', '1.234'],
     'playback_preferences.long_press_speed': 5.1,

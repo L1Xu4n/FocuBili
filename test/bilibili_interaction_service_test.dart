@@ -21,9 +21,17 @@ class _InteractionBehaviorPreferences extends AppBehaviorPreferencesService {
 }
 
 class _DelayedWritePreference extends AppBehaviorPreferencesService {
+  /// 允许指定进入暂停前可完成的偏好读取次数。
+  _DelayedWritePreference({this.readsBeforeDelay = 0});
+
+  final int readsBeforeDelay;
+  int _reads = 0;
   final started = Completer<void>(), release = Completer<void>();
+
+  /// 暂停偏好读取，让测试可以在写入门禁内切换账号。
   @override
   Future<bool> loadAccountReadOnly() async {
+    if (_reads++ < readsBeforeDelay) return false;
     started.complete();
     await release.future;
     return false;
@@ -101,7 +109,7 @@ class _RecordedInteractionRequest {
   final List<String> cookieHeaders = <String>[];
   final List<String?> bodies = <String?>[];
 
-  /// 记录请求参数，并返回路径对应的 JSON；未配置路径默认返回成功。
+  /// 记录请求，优先采用含查询参数的分页样本，再按路径匹配响应。
   Future<BilibiliInteractionResponse> call(
     Uri endpoint, {
     required String cookieHeader,
@@ -112,7 +120,10 @@ class _RecordedInteractionRequest {
     bodies.add(body);
     return BilibiliInteractionResponse(
       statusCode: 200,
-      body: _responses[endpoint.path] ?? '{"code":0,"data":{}}',
+      body:
+          _responses[endpoint.toString()] ??
+          _responses[endpoint.path] ??
+          '{"code":0,"data":{}}',
     );
   }
 }
@@ -158,6 +169,200 @@ class _HeldFinalCookies extends _InteractionCookieStore {
 }
 
 void main() {
+  // 只读查询按当前账号分页，普通收藏夹与同编号的合集必须区分。
+  test('合集订阅分页识别当前账号的 type=21，异常结果保持未知', () async {
+    const path = '/x/v3/fav/folder/collected/list';
+    const cookie = 'SESSDATA=session';
+    const url = 'https://api.bilibili.com$path';
+    const secondPage = '$url?up_mid=42&pn=2&ps=20&platform=web';
+    final responses = {
+      path: '{"code":0,"data":{"has_more":true,"list":[{"type":11,"id":900}]}}',
+      secondPage:
+          '{"code":0,"data":{"has_more":false,"list":[{"type":21,"id":900}]}}',
+    };
+    final request = _RecordedInteractionRequest(responses: responses);
+    final service = _createInteractionService(
+      request: request,
+      cookies: cookie,
+      readOnly: true,
+    );
+
+    expect(await service.loadCollectionSubscribedState(0), isFalse);
+    expect(await service.loadCollectionSubscribedState(-1), isFalse);
+    expect(request.endpoints, isEmpty);
+    expect(await service.loadCollectionSubscribedState(900), isTrue);
+    expect(request.endpoints.map((uri) => uri.toString()), [
+      '$url?up_mid=42&pn=1&ps=20&platform=web',
+      secondPage,
+    ]);
+    expect(request.cookieHeaders, everyElement(cookie));
+    expect(request.bodies, everyElement(isNull));
+    responses[secondPage] =
+        '{"code":0,"data":{"list":[{"type":21,"id":901}],"count":2}}';
+    expect(await service.loadCollectionSubscribedState(900), isFalse);
+    responses[path] =
+        '{"code":0,"data":{"count":0,"list":[],"has_more":false}}';
+    expect(await service.loadCollectionSubscribedState(900), isFalse);
+
+    const unknownStates = [
+      '{"code":0,"data":{}}',
+      '{"code":0,"data":{"list":null}}',
+      '{"code":0,"data":{"list":[],"has_more":true}}',
+      '{"code":0,"data":{"list":[{"id":900}]}}',
+    ];
+    for (final body in unknownStates) {
+      responses[path] = body;
+      await expectLater(
+        service.loadCollectionSubscribedState(900),
+        throwsA(
+          isA<BilibiliInteractionException>().having(
+            (error) => error.toString(),
+            '提示',
+            '无法确认合集订阅状态，请稍后重试。',
+          ),
+        ),
+        reason: body,
+      );
+    }
+  });
+
+  test('合集订阅与取消订阅发送各自的 POST 表单和 CSRF', () async {
+    final request = _RecordedInteractionRequest();
+    final service = _createInteractionService(request: request);
+    await service.setCollectionSubscribed(seasonId: 900, subscribe: true);
+    await service.setCollectionSubscribed(seasonId: 900, subscribe: false);
+
+    expect(request.endpoints.map((uri) => uri.path), [
+      '/x/v3/fav/season/fav',
+      '/x/v3/fav/season/unfav',
+    ]);
+    expect(request.bodies, everyElement(isNotNull));
+    expect(
+      request.bodies.map(_formFields),
+      everyElement({
+        'season_id': '900',
+        'platform': 'web',
+        'csrf': 'csrf-token',
+        'csrf_token': 'csrf-token',
+      }),
+    );
+  });
+
+  /// 验证订阅和取消订阅都必须收到 JSON 整数业务码。
+  test('合集写入收到 HTTP 200 但没有有效业务码时抛出异常', () async {
+    const favPath = '/x/v3/fav/season/fav';
+    const unfavPath = '/x/v3/fav/season/unfav';
+    final responses = <String, String>{};
+    final request = _RecordedInteractionRequest(responses: responses);
+    final service = _createInteractionService(request: request);
+
+    for (final body in [
+      '{}',
+      '{"message":"error"}',
+      '{"code":"invalid"}',
+      '{"code":"0"}',
+    ]) {
+      responses[favPath] = body;
+      responses[unfavPath] = body;
+      for (final subscribe in [true, false]) {
+        await expectLater(
+          service.setCollectionSubscribed(seasonId: 900, subscribe: subscribe),
+          throwsA(
+            isA<BilibiliInteractionException>().having(
+              (error) => error.toString(),
+              '提示',
+              'B 站未返回明确结果，请刷新合集页面查看。',
+            ),
+          ),
+        );
+      }
+    }
+  });
+
+  test('账号只读时合集同步连会话验证请求也不会发送', () async {
+    final request = _RecordedInteractionRequest();
+    final nav = _InteractionAuthApi();
+    final service = BilibiliInteractionService(
+      authService: BilibiliAuthService(
+        cookieStore: _InteractionCookieStore(
+          cookies: 'SESSDATA=session; bili_jct=csrf-token',
+        ),
+        api: nav,
+      ),
+      request: request.call,
+      behaviorPreferencesService: _InteractionBehaviorPreferences(
+        readOnly: true,
+      ),
+    );
+    await expectLater(
+      service.setCollectionSubscribed(seasonId: 900, subscribe: true),
+      throwsA(
+        isA<BilibiliInteractionException>().having(
+          (error) => error.toString(),
+          '提示',
+          contains('账号只读'),
+        ),
+      ),
+    );
+    expect(nav.navigationCalls, 0);
+    expect(request.endpoints, isEmpty);
+  });
+
+  test('未登录、缺少 CSRF 或编号无效时拒绝写入合集订阅', () async {
+    final request = _RecordedInteractionRequest();
+    for (final (cookies, seasonId, message) in [
+      ('', 900, '请先登录'),
+      ('SESSDATA=session', 900, '缺少安全校验信息'),
+      ('SESSDATA=session; bili_jct=csrf-token', 0, '合集编号无效'),
+    ]) {
+      final service = _createInteractionService(
+        request: request,
+        cookies: cookies,
+      );
+      await expectLater(
+        service.setCollectionSubscribed(seasonId: seasonId, subscribe: false),
+        throwsA(
+          isA<BilibiliInteractionException>().having(
+            (error) => error.toString(),
+            '提示',
+            contains(message),
+          ),
+        ),
+      );
+    }
+    expect(request.endpoints, isEmpty);
+  });
+
+  test('验证会话后切换账号时拒绝写入合集订阅', () async {
+    final request = _RecordedInteractionRequest();
+    final prefs = _DelayedWritePreference(readsBeforeDelay: 1);
+    final service = BilibiliInteractionService(
+      authService: BilibiliAuthService(
+        cookieStore: _InteractionCookieStore(
+          cookies: 'SESSDATA=session; bili_jct=csrf-token',
+        ),
+        api: _InteractionAuthApi(),
+      ),
+      request: request.call,
+      behaviorPreferencesService: prefs,
+    );
+    final assertion = expectLater(
+      service.setCollectionSubscribed(seasonId: 900, subscribe: true),
+      throwsA(
+        isA<BilibiliInteractionException>().having(
+          (error) => error.toString(),
+          '提示',
+          contains('账号已切换'),
+        ),
+      ),
+    );
+    await prefs.started.future;
+    CacheLifecycle.accountChanged();
+    prefs.release.complete();
+    await assertion;
+    expect(request.endpoints, isEmpty);
+  });
+
   const info = '/x/v3/fav/folder/info';
   const edit = '/x/v3/fav/folder/edit';
   String folderInfo({

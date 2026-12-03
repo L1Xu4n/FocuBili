@@ -371,6 +371,14 @@ class OfflineDownloadQueue extends ChangeNotifier {
     VideoPreview video, {
     required VideoPart part,
     required int quality,
+  }) => enqueueOrdinaryIfMissingAndCurrent(video, part: part, quality: quality);
+
+  /// Returns null for a duplicate or a source that expired before the queue write.
+  Future<OfflineDownloadTask?> enqueueOrdinaryIfMissingAndCurrent(
+    VideoPreview video, {
+    required VideoPart part,
+    required int quality,
+    bool Function()? isCurrent,
   }) => _command(() {
     if (video.isCourse) {
       throw const OfflineVideoException('课程请使用独立下载入口。');
@@ -380,9 +388,11 @@ class OfflineDownloadQueue extends ChangeNotifier {
       part: part,
       quality: quality,
       skipExistingOrdinary: true,
+      isCurrent: isCurrent,
     );
   });
 
+  /// Resolves the task and checks the source immediately before mutating the queue.
   Future<OfflineDownloadTask?> _enqueue(
     VideoPreview video, {
     VideoPart? part,
@@ -390,6 +400,7 @@ class OfflineDownloadQueue extends ChangeNotifier {
     int? expectedAccountRevision,
     bool revalidateCourse = false,
     bool skipExistingOrdinary = false,
+    bool Function()? isCurrent,
   }) async {
     final target = part ?? video.initialPart;
     if (!video.isCourse &&
@@ -466,6 +477,7 @@ class OfflineDownloadQueue extends ChangeNotifier {
         throw const OfflineVideoException('登录账号已变化，请重新选择下载。');
       }
     }
+    if (isCurrent != null && !isCurrent()) return null;
     if (existing != null) _tasks.remove(existing);
     _tasks.add(task);
     try {
