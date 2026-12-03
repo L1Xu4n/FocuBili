@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:focubili/core/theme/app_theme.dart';
 import 'package:focubili/core/theme/v7_palette.dart';
@@ -16,6 +17,7 @@ import 'package:focubili/features/learning/learning_list_page.dart';
 import 'package:focubili/features/shell/main_shell.dart';
 import 'package:focubili/models/learning_list_entry.dart';
 import 'package:focubili/models/video_preview.dart';
+import 'package:focubili/services/app_behavior_preferences_service.dart';
 import 'package:focubili/services/bilibili_auth_service.dart';
 import 'package:focubili/services/learning_list_service.dart';
 import 'learning_batch_test.dart' show video;
@@ -71,6 +73,40 @@ Future<LearningListService> _learningListService() async {
 class _RejectSortWrite extends LearningListService {
   @override
   Future<void> saveNewestFirst(bool value) async {
+    throw const LearningListStorageException();
+  }
+}
+
+/// 拒绝过期清理写入，保留真实的 SharedPreferences 缓存和读取流程。
+class _RejectCleanupWriteStore extends InMemorySharedPreferencesStore {
+  /// 已安排过今日任务，确保首页启动时只尝试写入过期清理。
+  _RejectCleanupWriteStore()
+    : super.withData({
+        'flutter.learning_list.today_seeded_v2': true,
+        'flutter.${AppBehaviorPreferencesService.learningCompletedRetentionDaysKey}':
+            3,
+      });
+
+  static const storage = 'focubili_learning_list_v2';
+  var rejectWrite = false;
+  var rejectedWrites = 0;
+
+  /// 模拟清单主快照写入失败，放行其他键。
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (rejectWrite && key == 'flutter.$storage') {
+      rejectedWrites++;
+      return false;
+    }
+    return super.setValue(valueType, key, value);
+  }
+}
+
+/// 模拟读取服务直接抛错，由首页处理失败的 Future。
+class _ThrowOnLearningLoad extends LearningListService {
+  /// 抛出存储异常，覆盖首页的异常分支。
+  @override
+  Future<LearningListState> loadState() async {
     throw const LearningListStorageException();
   }
 }
@@ -408,6 +444,82 @@ void main() {
     expect(find.byKey(const Key('continue-learning-card')), findsOneWidget);
     expect(find.text('首页继续学习测试'), findsOneWidget);
     expect(find.byKey(const Key('home-continue-learning')), findsOneWidget);
+  });
+
+  /// 验证写盘失败时服务保留完整快照，首页仍显示其中的未完成任务。
+  testWidgets('过期清理写盘失败时保留清单并结束首页加载', (tester) async {
+    final store = _RejectCleanupWriteStore();
+    SharedPreferencesStorePlatform.instance = store;
+    final prefs = await SharedPreferences.getInstance();
+    var now = DateTime(2026, 11, 1);
+    final service = LearningListService(clock: () => now);
+    await service.addVideo(_learningVideo());
+    await service.addVideo(
+      _multiPartLearningVideo(),
+      status: LearningListStatus.completed,
+    );
+    final original = await service.loadState();
+    const storage = _RejectCleanupWriteStore.storage;
+    final originalJson = prefs.getString(storage);
+    final revision = LearningListService.revision.value;
+    store.rejectWrite = true;
+    now = now.add(const Duration(days: 4));
+
+    expect((await service.loadState()).entries, original.entries);
+    expect(service.readFailed, isFalse);
+    expect(prefs.getString(storage), originalJson);
+    expect((await store.getAll())['flutter.$storage'], originalJson);
+    expect(LearningListService.revision.value, revision);
+    expect(store.rejectedWrites, 1);
+
+    final focusController = FocusTimerController(
+      tickInterval: const Duration(days: 1),
+    );
+    addTearDown(focusController.dispose);
+    await focusController.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FocusTimerScope(
+          controller: focusController,
+          child: HomePage(
+            onSearchRequested: () {},
+            learningListService: service,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.rejectedWrites, greaterThan(1));
+    expect(find.byKey(const Key('continue-learning-loading')), findsNothing);
+    expect(find.text(_learningVideo().title), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// 验证首次读取直接抛错时首页结束加载，保留打开学习清单的入口。
+  testWidgets('读取学习清单直接抛错时首页结束加载', (tester) async {
+    final focusController = FocusTimerController(
+      tickInterval: const Duration(days: 1),
+    );
+    addTearDown(focusController.dispose);
+    await focusController.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FocusTimerScope(
+          controller: focusController,
+          child: HomePage(
+            onSearchRequested: () {},
+            learningListService: _ThrowOnLearningLoad(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('continue-learning-loading')), findsNothing);
+    expect(find.byKey(const Key('continue-learning-empty')), findsOneWidget);
+    expect(find.byKey(const Key('home-open-learning-list')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   /// 验证主框架发出新的首页刷新代次后，会读取其他页面刚加入的学习任务。

@@ -256,10 +256,12 @@ void main() {
         clock: () => DateTime(2026, 11, 15),
       );
       expect(await rejectCleanup.cleanupExpiredCompletedEntries(), 0);
-      await expectLater(
-        rejectCleanup.loadState(),
-        throwsA(isA<LearningListStorageException>()),
-      );
+      // 清理失败后仍可读到完整的已完成任务，原始存储继续保留。
+      final snapshot = await rejectCleanup.loadState();
+      final restored = snapshot.entries.single;
+      expect(restored.status, LearningListStatus.completed);
+      expect(restored.completedAt, DateTime(2026, 11, 1));
+      expect(rejectCleanup.readFailed, isFalse);
       expect(prefs.getString('focubili_learning_list_v2'), completed);
 
       await prefs.setString('focubili_learning_list_v2', '{broken');

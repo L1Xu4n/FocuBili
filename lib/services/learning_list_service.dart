@@ -103,31 +103,30 @@ class LearningListService {
     revision.value++;
   });
 
-  /// 读取分组与条目，按当前保留策略迁移快照并清理到期任务。
+  /// 读取分组与条目，清理到期任务失败时仍返回已读取的快照。
   Future<LearningListState> loadState() async {
-    var loaded = false;
     try {
       return await _serialized(() async {
         final (:days, :policyRevision) = await _loadCleanupRetentionDays();
-        final canClean = days != null && days > 0;
         final state = await _loadStateStrict(
           migrate: days != null,
           expectedRetentionPolicyRevision: policyRevision,
         );
-        loaded = true;
-        final cleaned = canClean
-            ? await _pruneExpiredCompletedEntries(
-                state,
-                days,
-                expectedRetentionPolicyRevision: policyRevision,
-              )
-            : state;
         readFailed = false;
-        return cleaned;
+        if (days == null || days <= 0) return state;
+        try {
+          return await _pruneExpiredCompletedEntries(
+            state,
+            days,
+            expectedRetentionPolicyRevision: policyRevision,
+          );
+        } catch (_) {
+          // 清理是附带操作，读取方仍可使用完整的原快照。
+          return state;
+        }
       });
     } catch (_) {
       readFailed = true;
-      if (loaded) rethrow;
       return const LearningListState();
     }
   }
@@ -1015,7 +1014,7 @@ class LearningListService {
     );
   }
 
-  /// 备份并验证清单快照，清理策略失效时返回 false 并保留原快照。
+  /// 备份并验证清单快照，策略变更时保留原快照，写入失败时刷新缓存。
   Future<bool> _writeState(
     LearningListState state, {
     SharedPreferences? preferences,
@@ -1026,16 +1025,16 @@ class LearningListService {
       return false;
     }
     final previous = target.getString(_storageKey);
-    if (previous != null &&
-        !await target.setString('${_storageKey}_backup', previous)) {
-      throw const LearningListStorageException();
-    }
     final encoded = jsonEncode({
       'schemaVersion': 3,
       'entries': state.entries.map((entry) => entry.toJson()).toList(),
       'folders': state.folders.map((folder) => folder.toJson()).toList(),
     });
     try {
+      if (previous != null &&
+          !await target.setString('${_storageKey}_backup', previous)) {
+        throw const LearningListStorageException();
+      }
       // 备份期间策略可能已变更，提交前需再次核对。
       if (!_canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
         return false;

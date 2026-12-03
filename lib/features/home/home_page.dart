@@ -110,29 +110,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 清单保存成功后立即重算首页的续学任务与今日待学数。
   void _onLearningListChanged() => unawaited(_reloadContinueLearning());
 
-  /// 以同一份清单快照计算续学和今日队列，忽略过时读取。
+  /// 以同一份快照计算续学和今日队列，由最新请求结束加载状态。
   Future<void> _reloadContinueLearning({bool seedToday = false}) async {
     final int generation = ++_reloadGeneration;
-    if (seedToday) {
-      try {
-        await _learningListService.ensureInitialTodaySeed();
-      } catch (_) {
-        // 首次安排失败时仍尝试读取已保存的清单。
+    try {
+      if (seedToday) {
+        try {
+          await _learningListService.ensureInitialTodaySeed();
+        } catch (_) {
+          // 首次安排失败时仍尝试读取已保存的清单。
+        }
+      }
+      if (!mounted || generation != _reloadGeneration) return;
+      final entries = (await _learningListService.loadState()).entries;
+      if (!mounted || generation != _reloadGeneration) return;
+      final currentTask = _learningListService.currentTask(entries);
+      final today = _learningListService.projectTodayEntries(entries);
+      setState(() {
+        _continueLearningEntry = currentTask;
+        _todayPendingCount = today
+            .where((entry) => entry.status != LearningListStatus.completed)
+            .length;
+      });
+    } catch (_) {
+      // 刷新失败时保留上次成功读取的任务。
+    } finally {
+      if (mounted && generation == _reloadGeneration && _learningListLoading) {
+        setState(() => _learningListLoading = false);
       }
     }
-    if (!mounted || generation != _reloadGeneration) return;
-    final entries = (await _learningListService.loadState()).entries;
-    if (!mounted || generation != _reloadGeneration) {
-      return;
-    }
-    final today = _learningListService.projectTodayEntries(entries);
-    setState(() {
-      _continueLearningEntry = _learningListService.currentTask(entries);
-      _todayPendingCount = today
-          .where((entry) => entry.status != LearningListStatus.completed)
-          .length;
-      _learningListLoading = false;
-    });
   }
 
   /// 只在安装包提供带合法编号的 Beta 版本时显示徽标。
