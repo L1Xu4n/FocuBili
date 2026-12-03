@@ -333,20 +333,32 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('长按不播放、不写；两个正方形目标可达，取消后仍选中，返回只退出选择', (t) async {
+  testWidgets('长按不播放、不写；三个保存目标可达，取消后仍选中，返回只退出选择', (t) async {
     final x = _Fixture();
     await x.host(t, size: const Size(320, 600), scale: 2);
     await chooseTwo(t);
     expect(x.videos.calls, isEmpty);
     await t.tap(find.byKey(const Key('batch-save-selected')));
     await t.pumpAndSettle();
+    final favorites = find.byKey(const ValueKey('save-destination-favorites'));
+    expect(
+      find.descendant(of: favorites, matching: find.text('收藏夹')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: favorites,
+        matching: find.byIcon(Icons.folder_outlined),
+      ),
+      findsOneWidget,
+    );
     for (final d in VideoSaveDestination.values) {
       final f = find.byKey(ValueKey('save-destination-${d.name}'));
       await t.ensureVisible(f);
       await t.pumpAndSettle();
       final size = t.getSize(f);
-      expect(size.width, closeTo(size.height, .2));
-      expect(size.width, greaterThan(110));
+      expect(size.width, greaterThan(size.height));
+      expect(size.height, greaterThanOrEqualTo(48));
       expect(f.hitTestable(), findsOneWidget);
       expect(
         t.getSemantics(f),
@@ -701,6 +713,40 @@ void main() {
     expect(x.remote.writes, [1001, 1002]);
     expect(x.videos.calls, ['BV1', 'BV2', 'BV2']);
   });
+  testWidgets('合集在保存期间重载会阻止迟到写入并保留原勾选', (t) async {
+    final x = _Fixture();
+    x.videos.hold = Completer();
+    await x.host(t);
+    final refresh = t.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    await chooseTwo(t);
+    await chooseDest(t, 'favorites');
+    await t.tap(find.text('B 站'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('线上物理'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('加入收藏夹'));
+    await t.pump();
+    expect(x.videos.calls, ['BV1']);
+    expect(x.content.requests, [1]);
+
+    // Dispatch the refresh through the same indicator that handles pull-to-refresh.
+    unawaited(refresh.show());
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 200));
+    expect(x.content.requests, [1, 1]);
+    x.videos.hold!.complete(x.videos.model(1));
+    await t.pumpAndSettle();
+    expect(x.remote.attempts, isEmpty);
+    expect(x.remote.writes, isEmpty);
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(find.text('已选 2'), findsOneWidget);
+    expect(t.widget<Checkbox>(check(1)).value, isTrue);
+    expect(t.widget<Checkbox>(check(2)).value, isTrue);
+  });
+
   testWidgets('B站退出或切号时进行中的详情不能触发迟到写入', (t) async {
     final x = _Fixture();
     x.videos.hold = Completer();

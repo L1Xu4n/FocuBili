@@ -163,7 +163,16 @@ class _LearningListPageState extends State<LearningListPage> {
     }
     if (!mounted) return;
     final generation = ++_loadGeneration;
-    final state = await _learningListService.loadState();
+    final LearningListState state;
+    try {
+      state = await _learningListService.loadState();
+    } catch (_) {
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+        _showSaveError();
+      }
+      return;
+    }
     final newestFirst = await _learningListService.loadNewestFirst().catchError(
       (Object _) => _newestFirst,
     );
@@ -479,6 +488,8 @@ class _LearningListPageState extends State<LearningListPage> {
         return;
       }
       setState(() => _applyState(state));
+    } on LearningListCapacityException catch (error) {
+      _showSaveError(message: error.message);
     } catch (_) {
       _showSaveError();
     } finally {
@@ -646,6 +657,7 @@ class _LearningListPageState extends State<LearningListPage> {
     }
   }
 
+  /// 批量更新选中任务，容量超限时保留原状态和选择。
   Future<void> _changeSelected(LearningListStatus status) async {
     try {
       final entries = await _learningListService.updateStatuses(
@@ -658,6 +670,8 @@ class _LearningListPageState extends State<LearningListPage> {
           _clearSelection();
         });
       }
+    } on LearningListCapacityException catch (error) {
+      _showSaveError(message: error.message);
     } catch (_) {
       _showSaveError();
     }
@@ -1232,11 +1246,12 @@ class _LearningListPageState extends State<LearningListPage> {
     );
   }
 
-  void _showSaveError() {
+  /// 显示存储错误或当前操作的容量提示。
+  void _showSaveError({String message = '未保存，请检查设备存储后重试'}) {
     if (mounted) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('未保存，请检查设备存储后重试')));
+      ).showSnackBar(SnackBar(content: Text(message)));
     }
   }
 

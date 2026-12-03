@@ -11,6 +11,7 @@ import 'package:focubili/models/playback_preferences.dart';
 import 'package:focubili/platform/app_platform.dart';
 import 'package:focubili/services/app_layout_preferences_service.dart';
 import 'package:focubili/services/playback_preferences_service.dart';
+import 'package:focubili/services/windows_fullscreen_coordinator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _landscape = [
@@ -294,11 +295,7 @@ void main() {
     }
   }
 
-  for (final platform in [
-    AppPlatform.windows,
-    AppPlatform.macos,
-    AppPlatform.linux,
-  ]) {
+  for (final platform in [AppPlatform.macos, AppPlatform.linux]) {
     for (final wasFullscreen in [false, true]) {
       testWidgets(
         '${platform.name} retains desktop window restoration from fullscreen=$wasFullscreen',
@@ -351,4 +348,218 @@ void main() {
       );
     }
   }
+
+  for (final wasFullscreen in [false, true]) {
+    // The Windows preview releases only fullscreen it entered itself.
+    testWidgets('Windows preview, fullscreen=$wasFullscreen', (tester) async {
+      addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
+      const windowChannel = MethodChannel('window_manager');
+      const experienceChannel = MethodChannel(
+        'com.focubili.app/windows_experience',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final windowCalls = <MethodCall>[];
+      final experienceCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(windowChannel, (call) async {
+        windowCalls.add(call);
+        return null;
+      });
+      messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+        experienceCalls.add(call);
+        return call.method == 'isWindowFullscreen' ? wasFullscreen : true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(windowChannel, null);
+        messenger.setMockMethodCallHandler(experienceChannel, null);
+      });
+
+      final context = await _host(tester);
+      final pending = showFullscreenSettingsPreview<int>(
+        context: context,
+        platform: AppPlatform.windows,
+        builder: (_) => const Scaffold(body: Text('preview')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('preview'), findsOneWidget);
+      Navigator.of(context).pop(3);
+      await tester.pumpAndSettle();
+
+      expect(await pending, 3);
+      expect(experienceCalls.map((call) => call.method), [
+        'isWindowFullscreen',
+        if (!wasFullscreen) ...['setWindowFullscreen', 'setWindowFullscreen'],
+      ]);
+      expect(experienceCalls.map((call) => call.arguments), [
+        null,
+        if (!wasFullscreen) ...[
+          {'enabled': true},
+          {'enabled': false},
+        ],
+      ]);
+      expect(windowCalls, isEmpty);
+      expect(_orientations(systemCalls), isEmpty);
+      expect(_uiModes(systemCalls), isEmpty);
+    });
+
+    // Concurrent Windows previews keep the same window until both close.
+    testWidgets('Windows overlapping previews, fullscreen=$wasFullscreen', (
+      tester,
+    ) async {
+      addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
+      const windowChannel = MethodChannel('window_manager');
+      const experienceChannel = MethodChannel(
+        'com.focubili.app/windows_experience',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final windowCalls = <MethodCall>[];
+      final experienceCalls = <MethodCall>[];
+      final fullscreenStatus = Completer<bool>();
+      messenger.setMockMethodCallHandler(windowChannel, (call) async {
+        windowCalls.add(call);
+        return null;
+      });
+      messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+        experienceCalls.add(call);
+        if (call.method == 'isWindowFullscreen') {
+          return fullscreenStatus.future;
+        }
+        return true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(windowChannel, null);
+        messenger.setMockMethodCallHandler(experienceChannel, null);
+      });
+
+      final context = await _host(tester);
+      final navigator = Navigator.of(context);
+      final first = showFullscreenSettingsPreview<int>(
+        context: context,
+        platform: AppPlatform.windows,
+        builder: (_) => const Scaffold(body: Text('first preview')),
+      );
+      final second = showFullscreenSettingsPreview<int>(
+        context: context,
+        platform: AppPlatform.windows,
+        builder: (_) => const Scaffold(body: Text('second preview')),
+      );
+      await tester.pump();
+      expect(experienceCalls.single.method, 'isWindowFullscreen');
+      fullscreenStatus.complete(wasFullscreen);
+      await tester.pumpAndSettle();
+
+      expect(find.text('second preview'), findsOneWidget);
+      final entryMethods = [
+        'isWindowFullscreen',
+        if (!wasFullscreen) 'setWindowFullscreen',
+      ];
+      expect(experienceCalls.map((call) => call.method), entryMethods);
+
+      navigator.pop(2);
+      await tester.pumpAndSettle();
+      expect(await second, 2);
+      expect(find.text('first preview'), findsOneWidget);
+      expect(experienceCalls.map((call) => call.method), entryMethods);
+
+      navigator.pop(1);
+      await tester.pumpAndSettle();
+      expect(await first, 1);
+      expect(experienceCalls.map((call) => call.method), [
+        ...entryMethods,
+        if (!wasFullscreen) 'setWindowFullscreen',
+      ]);
+      expect(experienceCalls.map((call) => call.arguments), [
+        null,
+        if (!wasFullscreen) ...[
+          {'enabled': true},
+          {'enabled': false},
+        ],
+      ]);
+      expect(windowCalls, isEmpty);
+    });
+  }
+
+  // A new preview must share the fullscreen session the player recovered.
+  testWidgets('Windows player takes over after a preview exit fails', (
+    tester,
+  ) async {
+    const windowChannel = MethodChannel('window_manager');
+    const experienceChannel = MethodChannel(
+      'com.focubili.app/windows_experience',
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final coordinator = WindowsFullscreenCoordinator.instance;
+    final playerToken = Object();
+    final windowCalls = <MethodCall>[];
+    final experienceCalls = <MethodCall>[];
+    var nativeFullscreen = false;
+    var allowExit = false;
+    messenger.setMockMethodCallHandler(windowChannel, (call) async {
+      windowCalls.add(call);
+      return null;
+    });
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      experienceCalls.add(call);
+      if (call.method == 'isWindowFullscreen') return nativeFullscreen;
+      expectSync(call.method, 'setWindowFullscreen');
+      final enabled = (call.arguments as Map)['enabled'] as bool;
+      if (!enabled && !allowExit) return false;
+      nativeFullscreen = enabled;
+      return true;
+    });
+    addTearDown(() {
+      coordinator.resetForTesting();
+      messenger.setMockMethodCallHandler(windowChannel, null);
+      messenger.setMockMethodCallHandler(experienceChannel, null);
+    });
+
+    final context = await _host(tester);
+    final navigator = Navigator.of(context);
+    final first = showFullscreenSettingsPreview<int>(
+      context: context,
+      platform: AppPlatform.windows,
+      builder: (_) => const Scaffold(body: Text('preview A')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('preview A'), findsOneWidget);
+    navigator.pop(1);
+    await tester.pumpAndSettle();
+    expect(await first, 1);
+    expect(nativeFullscreen, isTrue);
+    expect(experienceCalls.map((call) => call.arguments), [
+      null,
+      {'enabled': true},
+      {'enabled': false},
+      {'enabled': false},
+    ]);
+
+    experienceCalls.clear();
+    expect(await coordinator.acquire(playerToken), isTrue);
+    expect(experienceCalls.single.method, 'setWindowFullscreen');
+    expect(experienceCalls.single.arguments, {'enabled': true});
+    allowExit = true;
+    experienceCalls.clear();
+
+    final second = showFullscreenSettingsPreview<int>(
+      context: context,
+      platform: AppPlatform.windows,
+      builder: (_) => const Scaffold(body: Text('preview B')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('preview B'), findsOneWidget);
+    expect(experienceCalls, isEmpty);
+    navigator.pop(2);
+    await tester.pumpAndSettle();
+    expect(await second, 2);
+    expect(experienceCalls, isEmpty);
+    expect(nativeFullscreen, isTrue);
+
+    expect(await coordinator.release(playerToken), isTrue);
+    expect(experienceCalls.single.method, 'setWindowFullscreen');
+    expect(experienceCalls.single.arguments, {'enabled': false});
+    expect(nativeFullscreen, isFalse);
+    expect(windowCalls, isEmpty);
+  });
 }

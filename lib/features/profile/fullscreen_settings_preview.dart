@@ -7,6 +7,7 @@ import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/v7_surface.dart';
 import '../../models/playback_preferences.dart';
 import '../../platform/app_platform.dart';
+import '../../services/windows_fullscreen_coordinator.dart';
 
 /// 让设置预览使用真实全屏视口，离开时恢复原来的方向和桌面窗口状态。
 Future<T?> showFullscreenSettingsPreview<T>({
@@ -17,6 +18,8 @@ Future<T?> showFullscreenSettingsPreview<T>({
 }) async {
   bool? wasFullscreen;
   bool? wasMaximized;
+  final previewToken = Object();
+  var acquiredWindowsFullscreen = false;
   final mobile = platform.isMobile;
   try {
     if (mobile) {
@@ -25,6 +28,13 @@ Future<T?> showFullscreenSettingsPreview<T>({
         DeviceOrientation.landscapeRight,
       ]);
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else if (platform == AppPlatform.windows) {
+      try {
+        acquiredWindowsFullscreen = await WindowsFullscreenCoordinator.instance
+            .acquire(previewToken, checkExternalFullscreen: true);
+      } catch (_) {
+        // 原生窗口不可用时，仍允许打开应用内预览。
+      }
     } else if (platform.isDesktop) {
       try {
         wasFullscreen = await windowManager.isFullScreen();
@@ -57,6 +67,17 @@ Future<T?> showFullscreenSettingsPreview<T>({
         ),
       );
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    } else if (platform == AppPlatform.windows) {
+      if (acquiredWindowsFullscreen) {
+        try {
+          await WindowsFullscreenCoordinator.instance.release(
+            previewToken,
+            dropOwnerOnFailure: true,
+          );
+        } catch (_) {
+          // 窗口通道异常时仍保留预览路由的返回结果。
+        }
+      }
     } else if (platform.isDesktop && wasFullscreen != null) {
       try {
         await windowManager.setFullScreen(wasFullscreen);

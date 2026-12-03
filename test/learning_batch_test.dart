@@ -24,6 +24,15 @@ class RejectingPreferences implements SharedPreferences {
   RejectingPreferences(this.base, this.key);
   final SharedPreferences base;
   final String key;
+
+  /// Reads the stored value from the underlying preferences.
+  @override
+  Object? get(String key) => base.get(key);
+
+  /// Reads an integer from the underlying preferences.
+  @override
+  int? getInt(String key) => base.getInt(key);
+
   @override
   String? getString(String key) => base.getString(key);
   @override
@@ -39,6 +48,57 @@ class RejectingPreferences implements SharedPreferences {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('仅未完成任务占容量，批量新增与重开按同一规则校验', () async {
+    const limit = LearningListService.maximumEntries;
+    const firstCompleted = limit + 1;
+    const lastCompleted = limit + 20;
+    const newId = lastCompleted + 1;
+    final service = LearningListService();
+    final result = await service.addBatch([
+      for (var id = 1; id <= lastCompleted; id++)
+        LearningPartSelection(
+          video(id),
+          video(id).initialPart,
+          status: id <= limit
+              ? LearningListStatus.learning
+              : LearningListStatus.completed,
+        ),
+    ]);
+    expect(result.addedIds, hasLength(lastCompleted));
+    expect(LearningListService.activeEntryCount(result.entries), limit);
+    expect(result.entries.last.completedAt, isNotNull);
+
+    await expectLater(
+      service.addVideo(video(newId)),
+      throwsA(isA<LearningListCapacityException>()),
+    );
+    final rejected = await service.addBatch(
+      [LearningPartSelection(video(newId), video(newId).initialPart)],
+      removeIds: {'BV$lastCompleted:$lastCompleted'},
+    );
+    expect(rejected.capacityExceeded, isTrue);
+    expect(rejected.removedIds, isEmpty);
+
+    await expectLater(
+      service.updateStatus('BV$firstCompleted', LearningListStatus.notStarted),
+      throwsA(isA<LearningListCapacityException>()),
+    );
+    await expectLater(
+      service.updateStatuses({
+        'BV$firstCompleted:$firstCompleted',
+        'BV$lastCompleted:$lastCompleted',
+      }, LearningListStatus.learning),
+      throwsA(isA<LearningListCapacityException>()),
+    );
+    expect(await service.loadEntries(), result.entries);
+
+    await service.updateStatuses({'BV1:1'}, LearningListStatus.completed);
+    final updated = await service.addVideo(video(newId));
+    expect(updated, hasLength(newId));
+    expect(LearningListService.activeEntryCount(updated), limit);
+  });
+
   test(
     'invalid part rejects the entire pending batch before writing',
     () async {
@@ -70,19 +130,25 @@ void main() {
   );
 
   test(
-    '98 + 5 is atomic: no clipping, then duplicate keeps progress',
+    'batch exceeding remaining capacity is atomic and duplicates keep progress',
     () async {
+      const limit = LearningListService.maximumEntries;
+      const initialCount = limit - 2;
+      const newId = limit + 1;
       final prefs = await SharedPreferences.getInstance();
       final service = LearningListService(preferencesLoader: () async => prefs);
       final initial = [
-        for (var i = 1; i <= 98; i++)
+        for (var i = 1; i <= initialCount; i++)
           LearningPartSelection(video(i), video(i).initialPart),
       ];
-      expect((await service.addBatch(initial)).addedIds.length, 98);
+      expect(
+        (await service.addBatch(initial)).addedIds,
+        hasLength(initialCount),
+      );
       final before = prefs.getString('focubili_learning_list_v2');
       final rejected = await service.addBatch(
         [
-          for (var i = 99; i <= 103; i++)
+          for (var i = initialCount + 1; i <= initialCount + 5; i++)
             LearningPartSelection(video(i), video(i).initialPart),
         ],
         removeIds: {'BV2:2'},
@@ -99,22 +165,22 @@ void main() {
       );
       final repeat = await service.addBatch(initial);
       expect(repeat.addedIds, isEmpty);
-      expect(repeat.existingIds.length, 98);
+      expect(repeat.existingIds, hasLength(initialCount));
       expect(repeat.entries.first.position.inSeconds, 33);
       expect(repeat.entries.first.status, LearningListStatus.learning);
 
       await service.addBatch([
-        for (var i = 99; i <= 100; i++)
+        for (var i = initialCount + 1; i <= limit; i++)
           LearningPartSelection(video(i), video(i).initialPart),
       ]);
       final swap = await service.addBatch(
-        [LearningPartSelection(video(101), video(101).initialPart)],
+        [LearningPartSelection(video(newId), video(newId).initialPart)],
         removeIds: {'BV2:2'},
       );
       expect(swap.capacityExceeded, isFalse);
       expect(swap.removedIds, ['BV2:2']);
-      expect(swap.addedIds, ['BV101:101']);
-      expect(swap.entries, hasLength(LearningListService.maximumEntries));
+      expect(swap.addedIds, ['BV$newId:$newId']);
+      expect(swap.entries, hasLength(limit));
       expect(swap.entries.first.toJson(), repeat.entries.first.toJson());
     },
   );
@@ -177,6 +243,27 @@ void main() {
       expect(failure.addedIds, isEmpty);
       expect(failure.removedIds, isEmpty);
       expect(prefs.getString('focubili_learning_list_v2'), before);
+
+      final old = LearningListService(
+        preferencesLoader: () async => prefs,
+        clock: () => DateTime(2026, 11, 1),
+      );
+      await old.updateStatus('BV1', LearningListStatus.completed);
+      final completed = prefs.getString('focubili_learning_list_v2');
+      final rejectCleanup = LearningListService(
+        preferencesLoader: () async =>
+            RejectingPreferences(prefs, 'focubili_learning_list_v2'),
+        clock: () => DateTime(2026, 11, 15),
+      );
+      expect(await rejectCleanup.cleanupExpiredCompletedEntries(), 0);
+      // 清理失败后仍可读到完整的已完成任务，原始存储继续保留。
+      final snapshot = await rejectCleanup.loadState();
+      final restored = snapshot.entries.single;
+      expect(restored.status, LearningListStatus.completed);
+      expect(restored.completedAt, DateTime(2026, 11, 1));
+      expect(rejectCleanup.readFailed, isFalse);
+      expect(prefs.getString('focubili_learning_list_v2'), completed);
+
       await prefs.setString('focubili_learning_list_v2', '{broken');
       expect((await a.addParts(video(2), video(2).parts)).persisted, false);
       expect(prefs.getString('focubili_learning_list_v2'), '{broken');

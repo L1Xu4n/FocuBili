@@ -15,6 +15,7 @@ import 'package:focubili/services/native_playback_service.dart';
 import 'package:focubili/services/playback_video_surface.dart';
 import 'package:focubili/services/video_note_service.dart';
 import 'package:focubili/services/video_shot_service.dart';
+import 'package:focubili/services/windows_fullscreen_coordinator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'refactor_r3_feedback_test.dart' show FeedbackPlayback;
@@ -226,6 +227,7 @@ Future<void> _loadEvidenceFonts() async {
   }
 }
 
+/// Mounts the player and isolates its Windows fullscreen state per test.
 Future<GlobalKey> _mount(
   WidgetTester tester,
   _PeekPlayback playback,
@@ -235,6 +237,9 @@ Future<GlobalKey> _mount(
   AppPlatform appPlatform = AppPlatform.android,
   double scale = 1,
 }) async {
+  if (appPlatform == AppPlatform.windows) {
+    addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
+  }
   final boundary = GlobalKey();
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = fullscreen ? const Size(396, 700) : landscape;
@@ -589,16 +594,16 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final fullscreenChanges = <bool>[];
+    final windowCalls = <MethodCall>[];
     messenger.setMockMethodCallHandler(windowChannel, (call) async {
-      if (call.method == 'isMaximized') return false;
-      if (call.method == 'setFullScreen') {
-        fullscreenChanges.add(
-          (call.arguments as Map<Object?, Object?>)['isFullScreen'] as bool,
-        );
-      }
+      windowCalls.add(call);
       return null;
     });
-    messenger.setMockMethodCallHandler(experienceChannel, (_) async => true);
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      expect(call.method, 'setWindowFullscreen');
+      fullscreenChanges.add((call.arguments as Map)['enabled'] as bool);
+      return true;
+    });
     addTearDown(() {
       messenger.setMockMethodCallHandler(windowChannel, null);
       messenger.setMockMethodCallHandler(experienceChannel, null);
@@ -637,6 +642,7 @@ void main() {
     expect(_controller(tester, _bodyField).text, _draft);
     expect(tester.widget<Text>(_position).data, '00:20');
     expect(fullscreenChanges, [true, false]);
+    expect(windowCalls, isEmpty);
 
     // An unmaximized resize can cross the breakpoint without going portrait.
     tester.view.physicalSize = const Size(860, 520);

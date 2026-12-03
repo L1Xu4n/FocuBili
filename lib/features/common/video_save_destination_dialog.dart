@@ -1,9 +1,8 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-enum VideoSaveDestination { learning, favorites }
+enum VideoSaveDestination { learning, favorites, offlineCache }
 
-/// 两种不同目的地平级。选择只打开下一步；关闭这里不会写入任何数据。
+/// 选择一个保存目标，交由下一步确认。
 Future<VideoSaveDestination?> chooseVideoSaveDestination(
   BuildContext context, {
   required int count,
@@ -13,16 +12,18 @@ Future<VideoSaveDestination?> chooseVideoSaveDestination(
 );
 
 class _DestinationDialog extends StatelessWidget {
+  /// 显示当前选中的视频数量。
   const _DestinationDialog({required this.count});
   final int count;
 
+  /// 宽屏显示三张卡片，窄屏或大字号改为可滚动的整行按钮。
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      constraints: const BoxConstraints(maxWidth: 400),
+      constraints: const BoxConstraints(maxWidth: 460),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
         child: Column(
@@ -54,26 +55,25 @@ class _DestinationDialog extends StatelessWidget {
             const SizedBox(height: 16),
             LayoutBuilder(
               builder: (context, size) {
-                // 先保住方形触达与系统字号；极窄/大字时上下排列并可滚动。
-                final textWidth =
-                    MediaQuery.textScalerOf(context).scale(16) * 4 + 22;
-                final side = (size.maxWidth - 12) / 2;
-                final stack = side < textWidth;
-                final edge = stack
-                    ? math.min(size.maxWidth, math.max(124.0, textWidth + 8))
-                    : side;
+                final side = (size.maxWidth - 24) / 3;
+                final labelWidth =
+                    MediaQuery.textScalerOf(context).scale(16) * 5;
+                final stack = side < labelWidth + 24 || side < 110;
+
+                // 每个目标共享焦点样式与导航行为，布局随可用宽度切换。
                 Widget tile(
                   VideoSaveDestination target,
                   String label,
                   IconData icon,
                   Color fill,
                   Color ink,
-                ) => SizedBox.square(
-                  dimension: edge,
+                ) => SizedBox(
+                  width: stack ? size.maxWidth : side,
+                  height: stack ? null : side,
                   child: OutlinedButton(
                     key: ValueKey('save-destination-${target.name}'),
                     style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.all(6),
+                      padding: const EdgeInsets.all(12),
                       foregroundColor: ink,
                       backgroundColor: fill,
                       side: BorderSide(color: colors.outlineVariant),
@@ -86,17 +86,22 @@ class _DestinationDialog extends StatelessWidget {
                         Navigator.pop(context, target);
                       }
                     },
-                    child: Column(
+                    child: Flex(
+                      direction: stack ? Axis.horizontal : Axis.vertical,
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(icon, size: 32),
-                        const SizedBox(height: 10),
-                        Text(
-                          label,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: ink,
-                            fontWeight: FontWeight.w600,
+                        const SizedBox(width: 10, height: 10),
+                        Flexible(
+                          child: Text(
+                            label,
+                            textAlign: stack
+                                ? TextAlign.start
+                                : TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: ink,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],
@@ -117,12 +122,19 @@ class _DestinationDialog extends StatelessWidget {
                   colors.secondaryContainer,
                   colors.onSecondaryContainer,
                 );
-                return stack
-                    ? Column(children: [a, const SizedBox(height: 12), b])
-                    : Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [a, const SizedBox(width: 12), b],
-                      );
+                final c = tile(
+                  VideoSaveDestination.offlineCache,
+                  '批量缓存',
+                  Icons.download_for_offline_rounded,
+                  colors.tertiaryContainer,
+                  colors.onTertiaryContainer,
+                );
+                return Flex(
+                  direction: stack ? Axis.vertical : Axis.horizontal,
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 12,
+                  children: [a, b, c],
+                );
               },
             ),
           ],

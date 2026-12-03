@@ -9,6 +9,8 @@ import '../models/learning_list_entry.dart';
 import '../models/learning_subject_folder.dart';
 import '../models/video_preview.dart';
 import '../models/watch_history_entry.dart';
+import 'app_behavior_preferences_service.dart';
+import 'settings_transfer_service.dart';
 import 'watch_history_service.dart';
 
 /// 定义读取学习清单偏好设置的可替换入口，方便单元测试使用内存存储。
@@ -16,12 +18,21 @@ typedef LearningListPreferencesLoader = Future<SharedPreferences> Function();
 
 /// 在当前设备保存以“视频 + 分 P”为单位的学习任务，并与观看记录自动衔接。
 class LearningListService {
-  /// 创建学习清单服务；未注入时使用真实偏好设置和观看记录服务。
+  /// 创建学习清单服务，默认行为偏好服务与清单共用同一个偏好读取器。
   LearningListService({
     LearningListPreferencesLoader? preferencesLoader,
     WatchHistoryService? watchHistoryService,
+    AppBehaviorPreferencesService? behaviorPreferencesService,
+    DateTime Function()? clock,
   }) : _preferencesLoader = preferencesLoader ?? SharedPreferences.getInstance,
-       _watchHistoryService = watchHistoryService ?? WatchHistoryService();
+       _watchHistoryService = watchHistoryService ?? WatchHistoryService(),
+       _behaviorPreferencesService =
+           behaviorPreferencesService ??
+           AppBehaviorPreferencesService(
+             preferencesLoader:
+                 preferencesLoader ?? SharedPreferences.getInstance,
+           ),
+       _clock = clock ?? DateTime.now;
 
   static const String _storageKey = 'focubili_learning_list_v2';
   static const String _newestFirstKey = 'focubili_learning_list_newest_first';
@@ -39,11 +50,18 @@ class LearningListService {
         '${local.day.toString().padLeft(2, '0')}';
   }
 
-  /// 限制本机最多保存的任务数，避免长期使用后偏好设置无限增长。
-  static const int maximumEntries = 100;
+  /// 本机学习清单允许同时保存的未完成任务数。
+  static const int maximumEntries = 500;
+
+  /// 统计计入容量的未完成任务，供服务和选择界面共用。
+  static int activeEntryCount(Iterable<LearningListEntry> entries) => entries
+      .where((entry) => entry.status != LearningListStatus.completed)
+      .length;
 
   final LearningListPreferencesLoader _preferencesLoader;
   final WatchHistoryService _watchHistoryService;
+  final AppBehaviorPreferencesService _behaviorPreferencesService;
+  final DateTime Function() _clock;
 
   /// 同一偏好设置实例上的所有清单服务共用写入队列。
   static final Expando<Future<void>> _writeQueues = Expando('learning writes');
@@ -69,7 +87,7 @@ class LearningListService {
   Future<bool> loadNewestFirst() async =>
       (await _preferencesLoader()).getBool(_newestFirstKey) ?? false;
 
-  /// 保存排序偏好并通知各清单视图刷新。
+  /// 保存排序偏好并通知各视图，写入失败时重新载入存储缓存。
   Future<void> saveNewestFirst(bool value) => _serialized(() async {
     final preferences = await _preferencesLoader();
     try {
@@ -77,35 +95,139 @@ class LearningListService {
         throw const LearningListStorageException();
       }
     } catch (_) {
-      await preferences.reload();
+      await AppBehaviorPreferencesService.runSerializedPreferencesReload(
+        preferences.reload,
+      );
       rethrow;
     }
     revision.value++;
   });
 
-  /// 一次读取分组与条目，损坏数据不覆盖磁盘原值。
-  Future<LearningListState> loadState() =>
-      _serialized(() async {
+  /// 读取分组与条目，清理到期任务失败时仍返回已读取的快照。
+  Future<LearningListState> loadState() async {
+    try {
+      return await _serialized(() async {
+        final (:days, :policyRevision) = await _loadCleanupRetentionDays();
+        final state = await _loadStateStrict(
+          migrate: days != null,
+          expectedRetentionPolicyRevision: policyRevision,
+        );
+        readFailed = false;
+        if (days == null || days <= 0) return state;
         try {
-          final state = await _loadStateStrict();
-          readFailed = false;
-          return state;
+          return await _pruneExpiredCompletedEntries(
+            state,
+            days,
+            expectedRetentionPolicyRevision: policyRevision,
+          );
         } catch (_) {
-          readFailed = true;
-          return const LearningListState();
+          // 清理是附带操作，读取方仍可使用完整的原快照。
+          return state;
         }
-      }).catchError((Object _) {
-        readFailed = true;
-        return const LearningListState();
       });
+    } catch (_) {
+      readFailed = true;
+      return const LearningListState();
+    }
+  }
 
-  Future<List<LearningListEntry>> loadEntries() async =>
-      (await loadState()).entries;
+  /// 在启动或更改保留设置后清理已到期任务，失败时允许稍后重试。
+  Future<int> cleanupExpiredCompletedEntries() async {
+    try {
+      return await _serialized(() async {
+        final (:days, :policyRevision) = await _loadCleanupRetentionDays();
+        if (days == null || days <= 0) return 0;
+        final state = await _loadStateStrict(migrate: false);
+        final cleaned = await _pruneExpiredCompletedEntries(
+          state,
+          days,
+          expectedRetentionPolicyRevision: policyRevision,
+          migrateBeforeWrite: true,
+        );
+        return state.entries.length - cleaned.entries.length;
+      });
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 等待共享策略队列空闲，再读取保留天数并核对策略修订号。
+  Future<({int? days, int policyRevision})> _loadCleanupRetentionDays() async {
+    while (SettingsTransferService.hasActiveTransaction ||
+        AppBehaviorPreferencesService.hasActiveRetentionPolicyWrite) {
+      await SettingsTransferService.waitForPendingTransactions();
+    }
+    final policyRevision =
+        AppBehaviorPreferencesService.learningRetentionPolicyRevision;
+    final days = await _behaviorPreferencesService
+        .tryLoadLearningCompletedRetentionDays();
+    return (
+      days: _canWriteForRetentionPolicy(policyRevision) ? days : null,
+      policyRevision: policyRevision,
+    );
+  }
+
+  /// 自动清理写入要求事务均已结束、缓存可信且策略修订号一致。
+  static bool _canWriteForRetentionPolicy(int? expectedRevision) =>
+      expectedRevision == null ||
+      (!SettingsTransferService.hasActiveTransaction &&
+          !AppBehaviorPreferencesService.hasActiveRetentionPolicyWrite &&
+          !AppBehaviorPreferencesService.isRetentionCacheDirty &&
+          AppBehaviorPreferencesService.learningRetentionPolicyRevision ==
+              expectedRevision);
+
+  /// 仅在移除到期记录且策略仍有效时提交新快照。
+  Future<LearningListState> _pruneExpiredCompletedEntries(
+    LearningListState state,
+    int retentionDays, {
+    required int expectedRetentionPolicyRevision,
+    bool migrateBeforeWrite = false,
+  }) async {
+    final now = _clock();
+    final retention = Duration(days: retentionDays);
+    final kept = state.entries.where((entry) {
+      final completedAt = entry.effectiveCompletedAt;
+      return completedAt == null || now.isBefore(completedAt.add(retention));
+    }).toList();
+    if (kept.length == state.entries.length) return state;
+    if (!_canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
+      return state;
+    }
+    if (migrateBeforeWrite) {
+      await _loadStateStrict(
+        expectedRetentionPolicyRevision: expectedRetentionPolicyRevision,
+      );
+      if (!_canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
+        return state;
+      }
+    }
+    final cleaned = LearningListState(entries: kept, folders: state.folders);
+    final saved = await _writeState(
+      cleaned,
+      expectedRetentionPolicyRevision: expectedRetentionPolicyRevision,
+    );
+    return saved ? cleaned : state;
+  }
+
+  /// 为只需要条目的入口读取清单；清理失败时保留原有任务供这些入口使用。
+  Future<List<LearningListEntry>> loadEntries() async {
+    try {
+      return (await loadState()).entries;
+    } catch (_) {
+      return _serialized(
+        loadEntriesAfterFailure,
+      ).catchError((Object _) => const <LearningListEntry>[]);
+    }
+  }
 
   Future<List<LearningListEntry>> _loadStrict() async =>
       (await _loadStateStrict()).entries;
 
-  Future<LearningListState> _loadStateStrict() async {
+  /// 读取有效快照，在允许迁移且清理策略仍有效时保存新格式。
+  Future<LearningListState> _loadStateStrict({
+    bool migrate = true,
+    int? expectedRetentionPolicyRevision,
+  }) async {
     final preferences = await _preferencesLoader();
     final current = preferences.getString(_storageKey);
     final legacy = current == null
@@ -118,23 +240,30 @@ class LearningListService {
     final entries = legacy != null
         ? _rebuildLegacySortOrders(state.entries)
         : state.entries;
-    if (needsMigration) {
+    final loaded = LearningListState(entries: entries, folders: state.folders);
+    if (migrate &&
+        needsMigration &&
+        _canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
       final originalKey = legacy != null ? _legacyStorageKey : _storageKey;
       final migrationBackup = '${originalKey}_migration_backup';
       if (preferences.getString(migrationBackup) == null &&
           !await preferences.setString(migrationBackup, raw!)) {
         throw const LearningListStorageException();
       }
+      if (!_canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
+        return loaded;
+      }
       if (!await preferences.setString('${originalKey}_backup', raw!)) {
         throw const LearningListStorageException();
       }
-      await _writeState(
-        LearningListState(entries: entries, folders: state.folders),
+      final saved = await _writeState(
+        loaded,
         preferences: preferences,
+        expectedRetentionPolicyRevision: expectedRetentionPolicyRevision,
       );
-      if (legacy != null) await preferences.remove(_legacyStorageKey);
+      if (saved && legacy != null) await preferences.remove(_legacyStorageKey);
     }
-    return LearningListState(entries: entries, folders: state.folders);
+    return loaded;
   }
 
   static const int maximumFolders = 30;
@@ -289,9 +418,13 @@ class LearningListService {
   ) => _serialized(() async {
     final state = await _loadStateStrict();
     return _updateEntry(state, stableId, (entry) {
-      return entry.status == status
-          ? entry
-          : entry.copyWith(status: status, updatedAt: DateTime.now());
+      if (entry.status == status) return entry;
+      if (entry.status == LearningListStatus.completed &&
+          status != LearningListStatus.completed &&
+          activeEntryCount(state.entries) >= maximumEntries) {
+        throw const LearningListCapacityException();
+      }
+      return _withStatus(entry, status, _clock());
     });
   });
 
@@ -312,7 +445,9 @@ class LearningListService {
             throw const LearningListStorageException();
           }
         } catch (_) {
-          await prefs.reload();
+          await AppBehaviorPreferencesService.runSerializedPreferencesReload(
+            prefs.reload,
+          );
           rethrow;
         }
         return updated;
@@ -474,12 +609,17 @@ class LearningListService {
     final added = <String>[];
     final duplicates = <String>[];
     final failed = <String>[];
-    final now = DateTime.now();
+    final now = _clock();
     var order = _nextSortOrder(entries);
     final pending = <LearningListEntry>[];
     for (final selection in selections) {
       final video = selection.video;
       final part = selection.part;
+      final status =
+          selection.status ??
+          (selection.position > Duration.zero
+              ? LearningListStatus.learning
+              : LearningListStatus.notStarted);
       final entry = LearningListEntry(
         bvid: video.bvid.trim(),
         title: video.title,
@@ -490,13 +630,10 @@ class LearningListService {
         partTitle: part.title,
         position: _clampPosition(selection.position, part.duration),
         duration: part.duration,
-        status:
-            selection.status ??
-            (selection.position > Duration.zero
-                ? LearningListStatus.learning
-                : LearningListStatus.notStarted),
+        status: status,
         addedAt: now,
         updatedAt: now,
+        completedAt: status == LearningListStatus.completed ? now : null,
         sortOrder: order,
         folderId: folderId,
       );
@@ -513,8 +650,11 @@ class LearningListService {
       }
     }
     // A rejected confirmation must not save a subset behind the form.
-    final capacityExceeded =
-        entries.length - removed.length + pending.length > maximumEntries;
+    final remainingActive = activeEntryCount(
+      entries.where((entry) => !removed.contains(entry.stableId)),
+    );
+    final pendingActive = activeEntryCount(pending);
+    final capacityExceeded = remainingActive + pendingActive > maximumEntries;
     if (failed.isNotEmpty || capacityExceeded) {
       return LearningBatchResult(
         entries: entries,
@@ -558,16 +698,16 @@ class LearningListService {
     }
   }
 
+  /// 在一次写入内更新所选任务的状态和完成时间。
   Future<List<LearningListEntry>> updateStatuses(
     Set<String> ids,
     LearningListStatus status,
   ) => _serialized(() async {
     final entries = await _loadStrict();
+    final now = _clock();
     return _saveEntries([
       for (final entry in entries)
-        ids.contains(entry.stableId)
-            ? entry.copyWith(status: status, updatedAt: DateTime.now())
-            : entry,
+        ids.contains(entry.stableId) ? _withStatus(entry, status, now) : entry,
     ]);
   });
 
@@ -600,18 +740,17 @@ class LearningListService {
       return List<LearningListEntry>.unmodifiable(entries);
     }
     final entry = entries[index];
-    entries[index] = entry.copyWith(
+    // 播放器的旧快照不能把已完成的任务改回学习中。
+    final nextStatus =
+        status == LearningListStatus.learning &&
+            entry.status == LearningListStatus.completed
+        ? entry.status
+        : status ?? entry.status;
+    entries[index] = _withStatus(entry, nextStatus, _clock()).copyWith(
       partPageNumber: part.pageNumber,
       partTitle: part.title.trim(),
       position: _clampPosition(position, part.duration),
       duration: part.duration,
-      // 播放器可能在结算写入后收到旧快照，学习中状态不能覆盖已完成。
-      status:
-          status == LearningListStatus.learning &&
-              entry.status == LearningListStatus.completed
-          ? null
-          : status,
-      updatedAt: DateTime.now(),
     );
     return _saveEntries(entries);
   });
@@ -630,20 +769,34 @@ class LearningListService {
       await _loadStrict(),
     );
     bool changed = false;
-    final DateTime now = DateTime.now();
+    final DateTime now = _clock();
     for (int index = 0; index < entries.length; index += 1) {
       final LearningListEntry entry = entries[index];
       if (entry.bvid != normalizedBvid ||
           (partCid != null && entry.partCid != partCid)) {
         continue;
       }
-      entries[index] = entry.copyWith(status: status, updatedAt: now);
+      entries[index] = _withStatus(entry, status, now);
       changed = true;
     }
     return changed
         ? _saveEntries(entries)
         : List<LearningListEntry>.unmodifiable(entries);
   });
+
+  /// 记录首次完成时间，重复保存完成态沿用原时间，重开任务时清除它。
+  LearningListEntry _withStatus(
+    LearningListEntry entry,
+    LearningListStatus status,
+    DateTime now,
+  ) => entry.copyWith(
+    status: status,
+    updatedAt: now,
+    completedAt: status == LearningListStatus.completed
+        ? entry.effectiveCompletedAt ?? now
+        : null,
+    clearCompletedAt: status != LearningListStatus.completed,
+  );
 
   /// 按拖拽得到的稳定标识重新排列未完成任务，已完成任务始终保持在末尾分区。
   Future<List<LearningListEntry>> reorderIncomplete(
@@ -803,7 +956,7 @@ class LearningListService {
       }
     }
     _sortEntries(normalized);
-    if (normalized.length > maximumEntries) {
+    if (activeEntryCount(normalized) > maximumEntries) {
       throw const LearningListCapacityException();
     }
     final List<LearningListEntry> limited = normalized;
@@ -850,47 +1003,59 @@ class LearningListService {
   }
 
   /// 所有修改均保留同一快照内的分组，避免播放器更新进度时丢失分组。
-  Future<void> _writeEntries(
-    List<LearningListEntry> entries, {
-    SharedPreferences? preferences,
-  }) async {
-    final target = preferences ?? await _preferencesLoader();
-    final state = _decodeState(target.getString(_storageKey));
+  Future<void> _writeEntries(List<LearningListEntry> entries) async {
+    final target = await _preferencesLoader();
     await _writeState(
-      LearningListState(entries: entries, folders: state.folders),
+      LearningListState(
+        entries: entries,
+        folders: _decodeState(target.getString(_storageKey)).folders,
+      ),
       preferences: target,
     );
   }
 
-  /// 写入并回读验证后，发出一次清单变更通知。
-  Future<void> _writeState(
+  /// 备份并验证清单快照，策略变更时保留原快照，写入失败时刷新缓存。
+  Future<bool> _writeState(
     LearningListState state, {
     SharedPreferences? preferences,
+    int? expectedRetentionPolicyRevision,
   }) async {
     final target = preferences ?? await _preferencesLoader();
-    final previous = target.getString(_storageKey);
-    if (previous != null &&
-        !await target.setString('${_storageKey}_backup', previous)) {
-      throw const LearningListStorageException();
+    if (!_canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
+      return false;
     }
+    final previous = target.getString(_storageKey);
     final encoded = jsonEncode({
       'schemaVersion': 3,
       'entries': state.entries.map((entry) => entry.toJson()).toList(),
       'folders': state.folders.map((folder) => folder.toJson()).toList(),
     });
     try {
+      if (previous != null &&
+          !await target.setString('${_storageKey}_backup', previous)) {
+        throw const LearningListStorageException();
+      }
+      // 备份期间策略可能已变更，提交前需再次核对。
+      if (!_canWriteForRetentionPolicy(expectedRetentionPolicyRevision)) {
+        return false;
+      }
       if (!await target.setString(_storageKey, encoded)) {
         throw const LearningListStorageException();
       }
-      await target.reload();
+      await AppBehaviorPreferencesService.runSerializedPreferencesReload(
+        target.reload,
+      );
       if (target.getString(_storageKey) != encoded) {
         throw const LearningListStorageException();
       }
     } catch (_) {
-      await target.reload();
+      await AppBehaviorPreferencesService.runSerializedPreferencesReload(
+        target.reload,
+      );
       throw const LearningListStorageException();
     }
     revision.value++;
+    return true;
   }
 
   LearningListState _decodeState(String? raw) {
@@ -1004,9 +1169,15 @@ class LearningListStorageException implements Exception {
 }
 
 class LearningListCapacityException implements Exception {
+  /// 创建容量超限错误，供清单页直接显示。
   const LearningListCapacityException();
+
+  final String message =
+      '学习清单最多保存${LearningListService.maximumEntries}条未完成任务，请先完成或移除部分任务';
+
+  /// 返回可直接展示的容量提示。
   @override
-  String toString() => '学习清单最多100条，请先移除不需要的任务';
+  String toString() => message;
 }
 
 /// 同一版本化存储值内的一致分组与任务快照。
