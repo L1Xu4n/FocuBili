@@ -93,21 +93,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// 从本机清单选择当前第一条未完成任务，并忽略晚于新请求返回的旧异步结果。
+  /// 刷新当前学习任务，读取异常时保留原任务，只由最新请求结束加载。
   Future<void> _reloadContinueLearning() async {
     final int generation = ++_reloadGeneration;
     if (mounted) {
       setState(() => _learningListLoading = true);
     }
-    final LearningListEntry? entry = await _learningListService
-        .loadCurrentTask();
-    if (!mounted || generation != _reloadGeneration) {
-      return;
+    LearningListEntry? entry = _continueLearningEntry;
+    try {
+      entry = await _learningListService.loadCurrentTask();
+    } catch (_) {
+      // 读取抛错时继续展示上次成功读取的任务。
+    } finally {
+      if (mounted && generation == _reloadGeneration) {
+        setState(() {
+          _continueLearningEntry = entry;
+          _learningListLoading = false;
+        });
+      }
     }
-    setState(() {
-      _continueLearningEntry = entry;
-      _learningListLoading = false;
-    });
   }
 
   /// 读取首页右上角需要的已登录头像；网络错误时保留主题色默认图标。

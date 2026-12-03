@@ -256,10 +256,10 @@ void main() {
         clock: () => DateTime(2026, 11, 15),
       );
       expect(await rejectCleanup.cleanupExpiredCompletedEntries(), 0);
-      await expectLater(
-        rejectCleanup.loadState(),
-        throwsA(isA<LearningListStorageException>()),
-      );
+      final readable = await rejectCleanup.loadState();
+      expect(readable.entries.single.bvid, 'BV1');
+      expect(readable.entries.single.status, LearningListStatus.completed);
+      expect(rejectCleanup.readFailed, isFalse);
       expect(prefs.getString('focubili_learning_list_v2'), completed);
 
       await prefs.setString('focubili_learning_list_v2', '{broken');

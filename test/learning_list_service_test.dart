@@ -184,6 +184,26 @@ class _PausedLearningListReloadStore extends InMemorySharedPreferencesStore {
   }
 }
 
+/// 允许先创建清单，再拒绝覆盖主快照，供服务和首页测试模拟清理落盘失败。
+class RejectingLearningListStore extends InMemorySharedPreferencesStore {
+  /// 从空的内存偏好开始，允许正常写入测试数据。
+  RejectingLearningListStore() : super.withData({});
+
+  static const storageKey = 'focubili_learning_list_v2';
+  bool rejectSnapshotWrites = false;
+  int rejectedSnapshotWrites = 0;
+
+  /// 拒绝主快照写入，保留备份和其他设置写入行为。
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (rejectSnapshotWrites && key == 'flutter.$storageKey') {
+      rejectedSnapshotWrites++;
+      return false;
+    }
+    return super.setValue(valueType, key, value);
+  }
+}
+
 /// 注册学习清单的进度继承、状态修改、存储容错和删除行为测试。
 void main() {
   /// 每个测试前重置内存偏好设置，避免任务与观看记录相互污染。
@@ -325,6 +345,41 @@ void main() {
     expect(await service.cleanupExpiredCompletedEntries(), 0);
     expect((await service.loadState()).entries, hasLength(3));
     expect(prefs.getString(storage), original);
+  });
+
+  /// 验证可选清理写入失败时，仍能读取任务和分组，并可继续学习。
+  test('自动清理写盘失败仍返回已读取的清单快照', () async {
+    final store = RejectingLearningListStore();
+    SharedPreferencesStorePlatform.instance = store;
+    var now = DateTime(2026, 11, 1);
+    final service = LearningListService(clock: () => now);
+    final folder = (await service.createFolder('数学')).folders.single;
+    final video = _video();
+    final original = (await service.addBatch([
+      LearningPartSelection(
+        video,
+        video.initialPart,
+        status: LearningListStatus.completed,
+      ),
+      LearningPartSelection(video, video.parts.last),
+    ], folderId: folder.id)).entries;
+    final prefs = await SharedPreferences.getInstance();
+    const key = RejectingLearningListStore.storageKey;
+    final raw = prefs.getString(key);
+    now = now.add(const Duration(days: 31));
+    store.rejectSnapshotWrites = true;
+
+    final state = await service.loadState();
+
+    expect(store.rejectedSnapshotWrites, 1);
+    expect(service.readFailed, isFalse);
+    expect(
+      state.entries.map((entry) => entry.toJson()),
+      original.map((entry) => entry.toJson()),
+    );
+    expect(state.folders.single.id, folder.id);
+    expect(prefs.getString(key), raw);
+    expect((await service.loadCurrentTask())?.partCid, video.parts.last.cid);
   });
 
   /// 两个清理入口都等待导入回滚，并保留原始清单快照。

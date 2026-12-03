@@ -88,9 +88,8 @@ class LearningListService {
     }
   });
 
-  /// 读取分组与条目，按当前保留策略迁移快照并清理到期任务。
+  /// 读取分组与条目；自动清理失败时仍返回已读取的快照。
   Future<LearningListState> loadState() async {
-    var loaded = false;
     try {
       return await _serialized(() async {
         final (:days, :policyRevision) = await _loadCleanupRetentionDays();
@@ -99,20 +98,20 @@ class LearningListService {
           migrate: days != null,
           expectedRetentionPolicyRevision: policyRevision,
         );
-        loaded = true;
-        final cleaned = canClean
-            ? await _pruneExpiredCompletedEntries(
-                state,
-                days,
-                expectedRetentionPolicyRevision: policyRevision,
-              )
-            : state;
         readFailed = false;
-        return cleaned;
+        if (!canClean) return state;
+        try {
+          return await _pruneExpiredCompletedEntries(
+            state,
+            days,
+            expectedRetentionPolicyRevision: policyRevision,
+          );
+        } catch (_) {
+          return state;
+        }
       });
     } catch (_) {
       readFailed = true;
-      if (loaded) rethrow;
       return const LearningListState();
     }
   }
@@ -195,16 +194,9 @@ class LearningListService {
     return saved ? cleaned : state;
   }
 
-  /// 为只需要条目的入口读取清单；清理失败时保留原有任务供这些入口使用。
-  Future<List<LearningListEntry>> loadEntries() async {
-    try {
-      return (await loadState()).entries;
-    } catch (_) {
-      return _serialized(
-        loadEntriesAfterFailure,
-      ).catchError((Object _) => const <LearningListEntry>[]);
-    }
-  }
+  /// 为只需要条目的入口复用快照读取及其自动清理容错行为。
+  Future<List<LearningListEntry>> loadEntries() async =>
+      (await loadState()).entries;
 
   Future<List<LearningListEntry>> _loadStrict() async =>
       (await _loadStateStrict()).entries;

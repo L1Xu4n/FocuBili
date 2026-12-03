@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:focubili/features/common/app_network_image.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:focubili/core/theme/app_theme.dart';
 import 'package:focubili/features/focus/focus_timer_controller.dart';
@@ -17,6 +19,7 @@ import 'package:focubili/models/video_preview.dart';
 import 'package:focubili/services/bilibili_auth_service.dart';
 import 'package:focubili/services/learning_list_service.dart';
 import 'learning_batch_test.dart' show video;
+import 'learning_list_service_test.dart' show RejectingLearningListStore;
 
 /// 创建没有远程封面的单P测试视频，保证清单页面测试不依赖网络图片加载。
 VideoPreview _learningVideo() {
@@ -71,6 +74,15 @@ class _RejectSortWrite extends LearningListService {
   Future<void> saveNewestFirst(bool value) async {
     throw const LearningListStorageException();
   }
+}
+
+/// 让测试能在首页展示加载状态后触发当前任务读取异常。
+class _PendingCurrentTaskService extends LearningListService {
+  final result = Completer<LearningListEntry?>();
+
+  /// 返回由组件测试控制完成时机的当前任务读取。
+  @override
+  Future<LearningListEntry?> loadCurrentTask() => result.future;
 }
 
 /// 为首页头像测试返回固定的已登录会话，不访问真实网络或设备 Cookie。
@@ -404,6 +416,80 @@ void main() {
     expect(find.byKey(const Key('continue-learning-card')), findsOneWidget);
     expect(find.text('首页继续学习测试'), findsOneWidget);
     expect(find.byKey(const Key('home-continue-learning')), findsOneWidget);
+  });
+
+  /// 验证清理写盘失败后，首页照常显示原清单中的未完成任务。
+  testWidgets('清理过期任务写盘失败时首页仍显示继续学习', (tester) async {
+    final store = RejectingLearningListStore();
+    SharedPreferencesStorePlatform.instance = store;
+    var now = DateTime(2026, 11, 1);
+    final service = LearningListService(clock: () => now);
+    final video = _multiPartLearningVideo();
+    await service.addBatch([
+      LearningPartSelection(
+        video,
+        video.initialPart,
+        status: LearningListStatus.completed,
+      ),
+      LearningPartSelection(video, video.parts.last),
+    ]);
+    now = now.add(const Duration(days: 31));
+    store.rejectSnapshotWrites = true;
+    final focusController = FocusTimerController(
+      tickInterval: const Duration(days: 1),
+    );
+    addTearDown(focusController.dispose);
+    await focusController.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FocusTimerScope(
+          controller: focusController,
+          child: HomePage(
+            onSearchRequested: () {},
+            learningListService: service,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.rejectedSnapshotWrites, 1);
+    expect(service.readFailed, isFalse);
+    expect(find.byKey(const Key('continue-learning-loading')), findsNothing);
+    expect(find.byKey(const Key('continue-learning-card')), findsOneWidget);
+    expect(find.text(video.title), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// 验证当前任务读取抛出异步异常后，首页结束加载并保留学习清单入口。
+  testWidgets('当前任务读取抛错时首页结束加载', (tester) async {
+    final service = _PendingCurrentTaskService();
+    final focusController = FocusTimerController(
+      tickInterval: const Duration(days: 1),
+    );
+    addTearDown(focusController.dispose);
+    await focusController.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FocusTimerScope(
+          controller: focusController,
+          child: HomePage(
+            onSearchRequested: () {},
+            learningListService: service,
+          ),
+        ),
+      ),
+    );
+    final loading = find.byKey(const Key('continue-learning-loading'));
+    expect(loading, findsOneWidget);
+
+    service.result.completeError(StateError('当前任务读取失败'));
+    await tester.pumpAndSettle();
+
+    expect(loading, findsNothing);
+    expect(find.byKey(const Key('continue-learning-empty')), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '学习清单'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   /// 验证主框架发出新的首页刷新代次后，会读取其他页面刚加入的学习任务。
