@@ -188,7 +188,7 @@ void main() {
       final centers = <Offset>[];
       for (final (destination, label, icon) in [
         ('learning', '学习清单', Icons.playlist_add_check_rounded),
-        ('favorites', '软件收藏夹', Icons.bookmark_added_rounded),
+        ('favorites', '收藏夹', Icons.folder_outlined),
         ('offlineCache', '批量缓存', Icons.download_for_offline_rounded),
       ]) {
         final button = find.byKey(ValueKey('save-destination-$destination'));

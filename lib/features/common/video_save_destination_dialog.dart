@@ -117,8 +117,8 @@ class _DestinationDialog extends StatelessWidget {
                 );
                 final b = tile(
                   VideoSaveDestination.favorites,
-                  '软件收藏夹',
-                  Icons.bookmark_added_rounded,
+                  '收藏夹',
+                  Icons.folder_outlined,
                   colors.secondaryContainer,
                   colors.onSecondaryContainer,
                 );

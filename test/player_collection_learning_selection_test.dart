@@ -281,7 +281,7 @@ Future<void> _openDestination(
   );
   const destinations = {
     'save-destination-learning': '学习清单',
-    'save-destination-favorites': '软件收藏夹',
+    'save-destination-favorites': '收藏夹',
     'save-destination-offlineCache': '批量缓存',
   };
   for (final destination in destinations.entries) {

@@ -485,7 +485,7 @@ void main() {
       find.byKey(const ValueKey('save-destination-favorites')),
       findsOneWidget,
     );
-    expect(find.text('软件收藏夹'), findsOneWidget);
+    expect(find.text('收藏夹'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('save-destination-offlineCache')),
       findsOneWidget,
