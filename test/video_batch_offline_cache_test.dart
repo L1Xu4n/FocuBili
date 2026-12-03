@@ -188,7 +188,7 @@ void main() {
       final centers = <Offset>[];
       for (final (destination, label, icon) in [
         ('learning', '学习清单', Icons.playlist_add_check_rounded),
-        ('favorites', '软件收藏夹', Icons.bookmark_added_rounded),
+        ('favorites', '收藏夹', Icons.folder_outlined),
         ('offlineCache', '批量缓存', Icons.download_for_offline_rounded),
       ]) {
         final button = find.byKey(ValueKey('save-destination-$destination'));
@@ -354,7 +354,7 @@ void main() {
     await queue.close();
   });
 
-  testWidgets('全部清晰度不可用时提示失败并保留软件收藏夹多选', (tester) async {
+  testWidgets('全部清晰度不可用时提示失败并保留本机收藏夹多选', (tester) async {
     final library = _Library()..noQualities = true;
     final queue = OfflineDownloadQueue(library: library);
     await _openFavoriteBatch(tester, queue);
@@ -401,7 +401,7 @@ void main() {
     await queue.close();
   });
 
-  testWidgets('从软件收藏夹多选进入批量缓存，确认后退出多选并保留收藏', (tester) async {
+  testWidgets('从本机收藏夹多选进入批量缓存，确认后退出多选并保留收藏', (tester) async {
     final queue = OfflineDownloadQueue(library: _Library());
     final (favorites, folder) = await _openFavoriteBatch(tester, queue);
     await tester.tap(find.text('开始缓存'));

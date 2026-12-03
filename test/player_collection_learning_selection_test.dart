@@ -281,7 +281,7 @@ Future<void> _openDestination(
   );
   const destinations = {
     'save-destination-learning': '学习清单',
-    'save-destination-favorites': '软件收藏夹',
+    'save-destination-favorites': '收藏夹',
     'save-destination-offlineCache': '批量缓存',
   };
   for (final destination in destinations.entries) {
@@ -591,7 +591,7 @@ void main() {
     await unmountAb(tester);
   });
 
-  testWidgets('从添加到批量加入软件收藏夹并刷新播放器收藏状态', (tester) async {
+  testWidgets('从添加到批量加入本机收藏夹并刷新播放器收藏状态', (tester) async {
     final f = _Fixture();
     final folder = (await f.favorites.createFolder('合集中收藏'))!;
     await f.learning.addVideo(_videos[4], part: _videos[4].initialPart);

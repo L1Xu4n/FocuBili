@@ -340,6 +340,18 @@ void main() {
     expect(x.videos.calls, isEmpty);
     await t.tap(find.byKey(const Key('batch-save-selected')));
     await t.pumpAndSettle();
+    final favorites = find.byKey(const ValueKey('save-destination-favorites'));
+    expect(
+      find.descendant(of: favorites, matching: find.text('收藏夹')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: favorites,
+        matching: find.byIcon(Icons.folder_outlined),
+      ),
+      findsOneWidget,
+    );
     for (final d in VideoSaveDestination.values) {
       final f = find.byKey(ValueKey('save-destination-${d.name}'));
       await t.ensureVisible(f);
