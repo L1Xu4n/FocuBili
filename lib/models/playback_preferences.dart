@@ -185,6 +185,7 @@ class PlaybackPreferences {
     this.subtitlePosition = defaultSubtitlePosition,
     this.subtitleOpacity = defaultSubtitleOpacity,
     this.autoEnableSubtitles = false,
+    this.defaultAudioOnly = false,
     this.subtitlePriority = SubtitlePriority.chineseCcFirst,
     this.appVolume = 1,
     this.linePreference = PlaybackLinePreference.smart,
@@ -210,6 +211,7 @@ class PlaybackPreferences {
   final double subtitlePosition;
   final double subtitleOpacity;
   final bool autoEnableSubtitles;
+  final bool defaultAudioOnly;
   final SubtitlePriority subtitlePriority;
   final double appVolume;
   final PlaybackLinePreference linePreference;
@@ -234,6 +236,7 @@ class PlaybackPreferences {
     double? subtitlePosition,
     double? subtitleOpacity,
     bool? autoEnableSubtitles,
+    bool? defaultAudioOnly,
     SubtitlePriority? subtitlePriority,
     double? appVolume,
     PlaybackLinePreference? linePreference,
@@ -262,6 +265,7 @@ class PlaybackPreferences {
         subtitleOpacity ?? this.subtitleOpacity,
       ),
       autoEnableSubtitles: autoEnableSubtitles ?? this.autoEnableSubtitles,
+      defaultAudioOnly: defaultAudioOnly ?? this.defaultAudioOnly,
       subtitlePriority: subtitlePriority ?? this.subtitlePriority,
       appVolume: DoubleTapRegions.normalize(
         appVolume ?? this.appVolume,

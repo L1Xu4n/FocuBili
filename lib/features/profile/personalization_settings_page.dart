@@ -685,6 +685,28 @@ class _PersonalizationSettingsPageState
     }
   }
 
+  /// 立即保存进入播放页时默认开启听视频的开关，存储失败时恢复之前的开关状态。
+  Future<void> _setDefaultAudioOnly(bool enabled) async {
+    if (_saving) return;
+    final previous = _preferences;
+    setState(() {
+      _preferences = _preferences.copyWith(defaultAudioOnly: enabled);
+      _saving = true;
+    });
+    try {
+      await widget.preferencesService.saveDefaultAudioOnly(enabled);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _preferences = previous);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('听视频设置保存失败，请重试。')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   /// Lets the user choose a subtitle priority and saves the selected strategy.
   Future<void> _editSubtitlePriority() async {
     final priority = await _chooseSetting(
@@ -1846,6 +1868,14 @@ class _PersonalizationSettingsPageState
           secondary: const SettingsIconSlot(icon: Icons.subtitles_outlined),
           title: const Text('默认开启字幕'),
           subtitle: const Text('播放在线 B 站视频时自动选择可用字幕'),
+        ),
+        SwitchListTile.adaptive(
+          key: const Key('default-audio-only-preference'),
+          value: _preferences.defaultAudioOnly,
+          onChanged: _saving ? null : _setDefaultAudioOnly,
+          secondary: const SettingsIconSlot(icon: Icons.headphones_outlined),
+          title: const Text('默认开启听视频'),
+          subtitle: const Text('进入播放页时默认仅播放音频，不加载画面'),
         ),
         ListTile(
           key: const Key('subtitle-priority-preference'),

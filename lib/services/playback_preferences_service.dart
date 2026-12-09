@@ -15,6 +15,7 @@ class PlaybackPreferencesService {
   static const subtitleOpacityKey = 'playback_preferences.subtitle_opacity';
   static const autoEnableSubtitlesKey =
       'playback_preferences.auto_enable_subtitles';
+  static const defaultAudioOnlyKey = 'playback_preferences.default_audio_only';
   static const subtitlePriorityKey = 'playback_preferences.subtitle_priority';
   static const appVolumeKey = 'playback_preferences.app_volume';
   static const preferNonPcdnKey = 'playback_preferences.prefer_non_pcdn';
@@ -71,6 +72,7 @@ class PlaybackPreferencesService {
         },
       ),
       autoEnableSubtitles: preferences.get(autoEnableSubtitlesKey) == true,
+      defaultAudioOnly: preferences.get(defaultAudioOnlyKey) == true,
       subtitlePriority: SubtitlePriority.fromName(
         preferences.get(subtitlePriorityKey),
       ),
@@ -149,6 +151,10 @@ class PlaybackPreferencesService {
 
   Future<void> saveAutoEnableSubtitles(bool enabled) =>
       _saveValue(autoEnableSubtitlesKey, enabled);
+
+  /// 保存进入播放页时默认开启听视频的开关。
+  Future<void> saveDefaultAudioOnly(bool enabled) =>
+      _saveValue(defaultAudioOnlyKey, enabled);
 
   Future<void> saveSubtitlePriority(SubtitlePriority priority) =>
       _saveValue(subtitlePriorityKey, priority.name);

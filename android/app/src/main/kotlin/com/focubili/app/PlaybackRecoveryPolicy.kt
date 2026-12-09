@@ -55,3 +55,45 @@ internal object PlaybackRecoveryPolicy {
         return PlaybackCandidateSelection(0, if (audioCount > 0) 0 else null)
     }
 }
+
+
+/** Keeps the last usable video position only until its replacement audio becomes ready. */
+internal class AudioOnlyStartupRecovery {
+    data class Source(
+        val bvid: String,
+        val cid: Long,
+        val local: Boolean,
+        val sessionGeneration: Long,
+    )
+
+    data class RestoreVideo(
+        val positionMs: Long,
+        val shouldPlay: Boolean,
+        val resumeWhenForeground: Boolean,
+    )
+
+    private var pending: Pair<Source, Long>? = null
+    val isPending: Boolean get() = pending != null
+
+    fun begin(source: Source, positionMs: Long) {
+        pending = source to positionMs
+    }
+
+    fun clear(): Boolean {
+        val wasPending = pending != null
+        pending = null
+        return wasPending
+    }
+
+    /** Consume before reopening, so another failure cannot restart the same fallback. */
+    fun takeOnFailure(source: Source, playRequested: Boolean, hostPaused: Boolean): RestoreVideo? {
+        val previous = pending
+        clear()
+        if (previous == null || previous.first != source) return null
+        return RestoreVideo(
+            positionMs = previous.second,
+            shouldPlay = playRequested && !hostPaused,
+            resumeWhenForeground = playRequested && hostPaused,
+        )
+    }
+}
