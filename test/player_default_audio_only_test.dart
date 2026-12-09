@@ -53,6 +53,34 @@ class _OpeningPlayback extends AbPlayback {
   }
 }
 
+/// Simulates Android's asynchronous switch: the method call returns first and
+/// the actual failure arrives later through the playback state stream.
+class _AsyncFailingAudioPlayback extends _OpeningPlayback {
+  @override
+  Future<void> setAudioOnly(bool enabled) async {
+    requests.add(enabled);
+    final before = current;
+    emit(
+      before.copyWith(
+        phase: PlaybackPhase.loading,
+        isPlaying: false,
+        duration: Duration.zero,
+      ),
+    );
+    if (enabled) {
+      emit(
+        before.copyWith(
+          phase: PlaybackPhase.error,
+          audioOnly: true,
+          message: '音轨不可用',
+        ),
+      );
+    } else {
+      emit(before.copyWith(phase: PlaybackPhase.ready, audioOnly: false));
+    }
+  }
+}
+
 void main() {
   testWidgets('默认听视频仅在当前媒体就绪后启动一次，手动关闭后不再抢回', (tester) async {
     SharedPreferences.setMockInitialValues({
@@ -102,4 +130,21 @@ void main() {
       await unmountAb(tester);
     });
   }
+
+  testWidgets('自动听视频异步失败后恢复视频、原位置与播放状态', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      PlaybackPreferencesService.defaultAudioOnlyKey: true,
+    });
+    final playback = _AsyncFailingAudioPlayback();
+    await mountAb(tester, playback);
+    playback.report(PlaybackPhase.loading);
+    playback.report(PlaybackPhase.ready);
+    await tester.pumpAndSettle();
+    expect(playback.requests, [true, false]);
+    expect(playback.seeks, [const Duration(seconds: 20)]);
+    expect(playback.current.audioOnly, isFalse);
+    expect(playback.current.isPlaying, isTrue);
+    expect(tester.takeException(), isNull);
+    await unmountAb(tester);
+  });
 }
