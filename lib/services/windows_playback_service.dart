@@ -149,10 +149,7 @@ class WindowsPlaybackService
     _audioOnly = enabled;
     _opening = true;
     _shouldPlayAfterFallback = playing;
-    try {
-      // 冻结已捕获的位置；暂停返回后必须确认仍是这次切换，不能重开旧视频。
-      await _player.pause();
-      if (!_isCurrentSourceRequest(generation)) return;
+    Future<void> reopen() async {
       if (_localSource) {
         await _openLocalMedia(
           filePath: _localVideoPath!,
@@ -175,11 +172,33 @@ class WindowsPlaybackService
           reuseSources: true,
         );
       }
+    }
+
+    try {
+      // Freeze the captured position before reopening. A newer source always wins.
+      await _player.pause();
+      if (!_isCurrentSourceRequest(generation)) return;
+      await reopen();
     } catch (_) {
       if (!_isCurrentSourceRequest(generation)) return;
       _audioOnly = previous;
-      _opening = false;
-      _emitPlayerState();
+      // The failed open can unload the playing media. Restore the original
+      // mode once, at the captured position and with the latest play intent.
+      try {
+        await reopen();
+      } catch (_) {
+        if (!_isCurrentSourceRequest(generation)) return;
+        _opening = false;
+        _restoringPosition = false;
+        if (_snapshot.phase != PlaybackPhase.error) {
+          _emitPlayerState(
+            phaseOverride: PlaybackPhase.error,
+            message: '无法恢复原媒体，请重试。',
+          );
+        }
+        rethrow;
+      }
+      if (!_isCurrentSourceRequest(generation)) return;
       rethrow;
     }
   }

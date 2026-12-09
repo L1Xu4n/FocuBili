@@ -37,6 +37,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
   _pendingInteractiveBranch;
   bool _externalNavigationSuspended = false;
   bool _audioOnlyAutoApplied = false;
+  void Function(PlaybackSnapshot)? _observeDefaultAudioSource;
   void Function(PlaybackSnapshot)? _observeSourceStartup;
 
   int get _partSwitchGeneration;
@@ -186,6 +187,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
     final navigation = _partSwitchGeneration;
     final stopRevision = _playbackStopRevision;
     _observeSourceStartup = null;
+    _observeDefaultAudioSource = null;
     bool isCurrent() =>
         mounted &&
         generation == _sourceGeneration &&
@@ -229,6 +231,34 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
       }
 
       final defaultQualityPending = _defaultQualityPending;
+      void watchDefaultAudio({required bool local}) {
+        if (_audioOnlyAutoApplied || !_playbackPreferences.defaultAudioOnly) {
+          return;
+        }
+        final source = (bvid: video.bvid, cid: part.cid, local: local);
+        var sawLoading = false;
+        _observeDefaultAudioSource = (snapshot) {
+          if (!isCurrent() || stopRevision != _playbackStopRevision) return;
+          // The shared Android channel can replay the previous route's ready
+          // snapshot. Only a loading -> ready transition for our open counts.
+          if (service is NativePlaybackService) {
+            if (!service.ownsPlatformChannel ||
+                snapshot.sourceIdentity != source) {
+              return;
+            }
+            if (snapshot.phase == PlaybackPhase.loading) sawLoading = true;
+            if (!sawLoading) return;
+          }
+          if (snapshot.phase != PlaybackPhase.ready ||
+              snapshot.isRestoringPosition) {
+            return;
+          }
+          _observeDefaultAudioSource = null;
+          _audioOnlyAutoApplied = true;
+          unawaited(_maybeAutoEnableAudioOnly());
+        };
+      }
+
       Future<void> open(OfflineVideoDownload? file) async {
         _playingOffline = file != null;
         _offlineQuality = file?.qualityId;
@@ -243,6 +273,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
           });
           _clearPlayerEnhancements();
           _defaultQualityPending = false;
+          watchDefaultAudio(local: true);
           await _openManagedLocalMedia(
             service,
             file,
@@ -261,6 +292,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
           _networkType = network.type;
           if (useNetworkDefault) _preferredOpeningQuality = networkQuality;
           _defaultQualityPending = defaultQualityPending;
+          watchDefaultAudio(local: false);
           await service.openVideo(
             video,
             part: part,
@@ -550,6 +582,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
 
   /// 取消播放状态订阅和续播计时器，供页面销毁流程统一调用。
   void _disposePlayerPlaybackSession() {
+    _observeDefaultAudioSource = null;
     _observeSourceStartup = null;
     _isRetrying = false;
     _resumeNoticeTimer?.cancel();
@@ -736,8 +769,8 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
     }
     try {
       await (service as ListeningPlaybackService).setAudioOnly(true);
-    } on PlatformException catch (_) {
-      // 后端缺少独立音轨或尚未就绪时保持视频播放。
+    } on Exception catch (_) {
+      // Native platform errors and desktop source failures are both optional-mode failures.
     } on StateError catch (_) {
       // 桌面端音源尚未就绪或缺少独立音轨时保持视频播放。
     }
@@ -945,10 +978,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
         _showResumeNotice(resumePlan.position);
       }
     }
-    if (snapshot.phase == PlaybackPhase.ready && !_audioOnlyAutoApplied) {
-      _audioOnlyAutoApplied = true;
-      unawaited(_maybeAutoEnableAudioOnly());
-    }
+    _observeDefaultAudioSource?.call(snapshot);
     _recordWatchHistoryWhenReady(snapshot);
     _recordWatchHistoryProgressWhenNeeded(snapshot);
     _recordLearningListProgressWhenNeeded(snapshot);

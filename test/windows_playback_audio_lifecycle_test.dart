@@ -72,6 +72,41 @@ void main() {
     expect(player.state.playing, isFalse);
   });
 
+  for (final paused in [false, true]) {
+    test('独立音轨失败后恢复实际视频、原位置和暂停状态（暂停：$paused）', () async {
+      final player = _RecoveryPlayer()
+        ..failures['/audio'] = 'failed to open audio';
+      final service = WindowsPlaybackService(
+        player: player,
+        sourceService: BilibiliDesktopPlaybackSourceService(
+          requestJson: (_, _) async => _dashPayload(),
+        ),
+      );
+      addTearDown(service.dispose);
+      final states = <PlaybackSnapshot>[];
+      final sub = service.states.listen(states.add);
+      addTearDown(sub.cancel);
+      const position = Duration(seconds: 42);
+      await service.openVideo(
+        VideoPreview.placeholder(),
+        initialPosition: position,
+      );
+      if (paused) await service.pause();
+      await expectLater(
+        service.setAudioOnly(true),
+        throwsA(isA<DesktopPlaybackSourceException>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(player.seen.map((m) => Uri.parse(m.uri).path), contains('/audio'));
+      expect(Uri.parse(player.opened.last.uri).path, '/64-avc');
+      expect(player.opened, hasLength(2));
+      expect(player.state.position, position);
+      expect(player.state.playing, !paused);
+      expect(states.last.phase, PlaybackPhase.ready);
+      expect(states.last.audioOnly, isFalse);
+    });
+  }
+
   test('首次打开合并过期刷新，明确解码失败后换同档 AVC', () async {
     var requests = 0;
     final player = _RecoveryPlayer()
