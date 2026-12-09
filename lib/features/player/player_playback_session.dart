@@ -36,6 +36,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
   ({String bvid, int cid, int graphVersion, int edgeId})?
   _pendingInteractiveBranch;
   bool _externalNavigationSuspended = false;
+  bool _audioOnlyAutoApplied = false;
   void Function(PlaybackSnapshot)? _observeSourceStartup;
 
   int get _partSwitchGeneration;
@@ -725,6 +726,23 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
     _showTransientSnackBar('已跳转到上次分P：P$pageNumber');
   }
 
+  /// 进入播放页后按用户设置在首次就绪时静默切换听视频，失败不打断正常播放。
+  Future<void> _maybeAutoEnableAudioOnly() async {
+    final service = _playbackService;
+    if (service is! ListeningPlaybackService ||
+        !_playbackPreferences.defaultAudioOnly ||
+        _playbackSnapshot.audioOnly) {
+      return;
+    }
+    try {
+      await (service as ListeningPlaybackService).setAudioOnly(true);
+    } on PlatformException catch (_) {
+      // 后端缺少独立音轨或尚未就绪时保持视频播放。
+    } on StateError catch (_) {
+      // 桌面端音源尚未就绪或缺少独立音轨时保持视频播放。
+    }
+  }
+
   /// 把播放后端推送的快照写入页面，并协调恢复、记录、弹幕、专注和完播状态。
   void _applyPlaybackSnapshot(PlaybackSnapshot snapshot) {
     if (!mounted) {
@@ -926,6 +944,10 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
       } else {
         _showResumeNotice(resumePlan.position);
       }
+    }
+    if (snapshot.phase == PlaybackPhase.ready && !_audioOnlyAutoApplied) {
+      _audioOnlyAutoApplied = true;
+      unawaited(_maybeAutoEnableAudioOnly());
     }
     _recordWatchHistoryWhenReady(snapshot);
     _recordWatchHistoryProgressWhenNeeded(snapshot);

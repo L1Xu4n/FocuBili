@@ -114,6 +114,7 @@ class UnifiedExportService {
     'playback_preferences.subtitle_font_size',
     PlaybackPreferencesService.subtitleOpacityKey,
     PlaybackPreferencesService.autoEnableSubtitlesKey,
+    PlaybackPreferencesService.defaultAudioOnlyKey,
     PlaybackPreferencesService.subtitlePriorityKey,
     'playback_preferences.mode',
     'playback_preferences.subtitle_position',
