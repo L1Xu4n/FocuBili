@@ -383,6 +383,15 @@ class NativePlaybackService
   Future<void> setAudioOnly(bool enabled) =>
       _channel.invokeMethod<void>('setAudioOnly', {'enabled': enabled});
 
+  /// The native controller observes Media3 startup after the RPC returns.
+  Future<void> enableDefaultAudioOnly() async {
+    if (!ownsPlatformChannel) return;
+    await _channel.invokeMethod<void>('setAudioOnly', {
+      'enabled': true,
+      'restoreVideoOnFailure': true,
+    });
+  }
+
   /// 将倒计时交给原生线程执行，锁屏后依然按时暂停。
   @override
   Future<void> setSleepTimer(Duration? duration) => _channel.invokeMethod<void>(

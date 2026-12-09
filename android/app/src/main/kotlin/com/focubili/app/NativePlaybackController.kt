@@ -168,6 +168,8 @@ class NativePlaybackController(
     }
     private var localSource = false
     private var audioOnly = false
+    private var hostPaused = false
+    private val audioOnlyStartupRecovery = AudioOnlyStartupRecovery()
     private var localVideoPath: String? = null
     private var localAudioPath: String? = null
     private val sleepTimer = PlaybackSleepTimer {
@@ -464,7 +466,10 @@ class NativePlaybackController(
             }
             "setAudioOnly" -> {
                 try {
-                    setAudioOnly(call.argument<Boolean>("enabled") == true)
+                    setAudioOnly(
+                        enabled = call.argument<Boolean>("enabled") == true,
+                        restoreVideoOnFailure = call.argument<Boolean>("restoreVideoOnFailure") == true,
+                    )
                     result.success(null)
                 } catch (error: IllegalStateException) {
                     result.error("audio_unavailable", error.message, null)
@@ -646,6 +651,7 @@ class NativePlaybackController(
 
     /** App 返回前台时按离开前的状态恢复唯一的 Media3 播放器。 */
     fun onHostResume() {
+        hostPaused = false
         sleepTimer.check()
         if (!ensureLoadedCourseSessionCurrent()) return
         if (resumeWhenForeground) {
@@ -656,6 +662,7 @@ class NativePlaybackController(
 
     /** App 进入后台时暂停播放，同时保留返回前台时是否需要恢复的信息。 */
     fun onHostPause() {
+        hostPaused = true
         if (audioOnly) {
             resumeWhenForeground = false
             saveCurrentPlaybackProgress(force = true)
@@ -858,6 +865,9 @@ class NativePlaybackController(
             /** Intent changes also matter while buffering/ended, when isPlaying stays false. */
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!ensureLoadedCourseSessionCurrent()) return
+                if (audioOnlyStartupRecovery.isPending && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    resumeAfterPrepare = playWhenReady
+                }
                 emitPlaybackState()
             }
             /** 播放或暂停变化时把最新状态同步给 Flutter。 */
@@ -887,6 +897,7 @@ class NativePlaybackController(
                         playbackMessage = "正在缓冲视频…"
                     }
                     Player.STATE_READY -> {
+                        audioOnlyStartupRecovery.clear()
                         playbackPrepared = true
                         playbackDataRefreshCount = 0
                         courseMediaForbiddenRefreshUsed = false
@@ -939,7 +950,10 @@ class NativePlaybackController(
                     playerCommand: Int,
                 ): Int {
                     if (!ensureLoadedCourseSessionCurrent()) return SessionResult.RESULT_ERROR_PERMISSION_DENIED
-                    if (currentCourse != null && playerCommand == Player.COMMAND_STOP) {
+                    if (playerCommand == Player.COMMAND_STOP &&
+                        (currentCourse != null || audioOnlyStartupRecovery.isPending)
+                    ) {
+                        abandonPendingDefaultAudioOnly()
                         invalidatePlaybackRequests()
                         latestPlaybackSources = null
                         resumeWhenForeground = false
@@ -978,8 +992,10 @@ class NativePlaybackController(
         nativePlayer: ExoPlayer,
         error: PlaybackException,
     ) {
+        if (player !== nativePlayer || nativePlayer.playerError !== error || nativePlayer.mediaItemCount == 0) return
         if (currentCourse != null && loadedCourseSessionGeneration == null) return
         if (!ensureLoadedCourseSessionCurrent()) return
+        val requestToken = playbackRequestToken
         val failureDetails = inspectPlaybackFailure(error)
         val hasRefreshBudget = playbackDataRefreshCount < MAX_PLAYBACK_DATA_REFRESH_COUNT
         val courseMediaForbidden = currentCourse != null && failureDetails.httpStatusCode == 403
@@ -991,7 +1007,7 @@ class NativePlaybackController(
             return
         }
         if (localSource || currentBvid.isEmpty() || currentCid <= 0L) {
-            reportError(
+            reportMediaError(
                 buildFinalPlaybackErrorMessage(
                     prefix = "原生播放器无法播放该视频",
                     error = error,
@@ -1042,7 +1058,9 @@ class NativePlaybackController(
             emitPlaybackState()
             mainHandler.postDelayed(
                 {
-                    if (player === nativePlayer && latestPlaybackSources === sources) {
+                    if (player === nativePlayer && playbackRequestToken == requestToken &&
+                        latestPlaybackSources === sources
+                    ) {
                         prepareMediaSources(sources)
                     }
                 },
@@ -1060,7 +1078,9 @@ class NativePlaybackController(
             emitPlaybackState()
             mainHandler.postDelayed(
                 {
-                    if (player === nativePlayer && latestPlaybackSources === sources) {
+                    if (player === nativePlayer && playbackRequestToken == requestToken &&
+                        latestPlaybackSources === sources
+                    ) {
                         prepareMediaSources(sources)
                     }
                 },
@@ -1084,7 +1104,7 @@ class NativePlaybackController(
             requestPlaybackSources(currentBvid, currentCid, requestedQuality)
             return
         }
-        reportError(
+        reportMediaError(
             buildFinalPlaybackErrorMessage(
                 prefix = "原生播放器多次重试后仍无法播放",
                 error = error,
@@ -1334,6 +1354,7 @@ class NativePlaybackController(
         ensurePlayer()
         ensureTexture()
         saveCurrentPlaybackProgress(force = true)
+        abandonPendingDefaultAudioOnly()
         invalidatePlaybackRequests()
         stopAndClearMedia()
         currentBvid = bvid
@@ -1385,11 +1406,13 @@ class NativePlaybackController(
         cid: Long,
         pageNumber: Int,
         shouldPlay: Boolean = true,
+        preserveAudioStartupRecovery: Boolean = false,
     ) {
         ensurePlayer()
         ensureTexture()
         saveCurrentPlaybackProgress(force = true)
-        invalidatePlaybackRequests()
+        if (!preserveAudioStartupRecovery) abandonPendingDefaultAudioOnly()
+        invalidatePlaybackRequests(preserveAudioStartupRecovery)
         stopAndClearMedia()
         if (!localCourseValid()) { revokeLocalCourse(); return }
         currentCourse = null
@@ -1428,12 +1451,12 @@ class NativePlaybackController(
         emitPlaybackState()
         val localFile = File(filePath)
         if (!localFile.exists() || !localFile.isFile) {
-            reportError("离线视频文件不存在或已被移动。")
+            reportMediaError("离线视频文件不存在或已被移动。")
             return
         }
         val audioFile = audioFilePath?.let(::File)
         if (audioFile != null && (!audioFile.exists() || !audioFile.isFile)) {
-            reportError("离线音频文件不存在或已被移动。")
+            reportMediaError("离线音频文件不存在或已被移动。")
             return
         }
         val nativePlayer = player ?: return
@@ -1474,7 +1497,11 @@ class NativePlaybackController(
     }
 
     /** 停止旧媒体传输后只打开独立音轨；切回视频恢复当前位置及暂停状态。 */
-    private fun setAudioOnly(enabled: Boolean) {
+    private fun setAudioOnly(
+        enabled: Boolean,
+        restoreVideoOnFailure: Boolean = false,
+        restoring: AudioOnlyStartupRecovery.RestoreVideo? = null,
+    ) {
         if (!ensureLoadedCourseSessionCurrent()) throw IllegalStateException(COURSE_SESSION_CHANGED_MESSAGE)
         if (audioOnly == enabled) return
         val nativePlayer = player ?: throw IllegalStateException("请先打开视频。")
@@ -1482,8 +1509,9 @@ class NativePlaybackController(
         if (!localSource && enabled && (sources == null || sources.audioUrls.isEmpty())) {
             throw IllegalStateException("当前视频没有可用的独立音轨，暂不能省流收听。")
         }
-        val position = nativePlayer.currentPosition.coerceAtLeast(0L)
-        val shouldPlay = nativePlayer.playWhenReady
+        val position = restoring?.positionMs ?: nativePlayer.currentPosition.coerceAtLeast(0L)
+        val shouldRestoreVideo = restoreVideoOnFailure && enabled && playbackPrepared && playbackPhase == PHASE_READY
+        val shouldPlay = restoring?.shouldPlay ?: nativePlayer.playWhenReady
         if (enabled) {
             val session = mediaSession ?: throw IllegalStateException("媒体会话尚未准备好。")
             ListeningMediaService.start(activity.applicationContext, session)
@@ -1500,11 +1528,19 @@ class NativePlaybackController(
         resumeWhenForeground = false
         playbackPrepared = false
         playbackCandidateAttempt = 0
+        if (shouldRestoreVideo) audioOnlyStartupRecovery.begin(audioStartupSource(), position)
+        if (restoring != null) {
+            playbackDataRefreshCount = 0
+            courseMediaForbiddenRefreshUsed = false
+        }
         updateKeepScreenOn(shouldPlay)
         if (localSource) {
             openLocalVideo(localVideoPath!!, localAudioPath, currentTitle, position,
-                currentBvid, currentCid, currentPageNumber, shouldPlay)
-        } else if (sources != null && currentCourse == null && (enabled || sources.videoUrls.isNotEmpty())) {
+                currentBvid, currentCid, currentPageNumber, shouldPlay,
+                preserveAudioStartupRecovery = shouldRestoreVideo)
+        } else if (sources != null && currentCourse == null &&
+            (enabled || (sources.videoUrls.isNotEmpty() && (restoring == null || !mediaUrlBatch.rejected)))
+        ) {
             prepareMediaSources(sources)
         } else {
             // 听视频请求失败、在线课堂切流或正在刷新地址时，仍重新校验并查询播放源。
@@ -1512,8 +1548,26 @@ class NativePlaybackController(
             playbackPhase = PHASE_LOADING
             requestPlaybackSources(currentBvid, currentCid, requestedQuality)
         }
+        if (restoring?.resumeWhenForeground == true && playbackPhase != PHASE_ERROR) {
+            resumeWhenForeground = true
+        }
         emitPlaybackState()
     }
+
+    /** A new source must not inherit a default audio mode that never became ready. */
+    private fun abandonPendingDefaultAudioOnly() {
+        if (!audioOnlyStartupRecovery.clear() || !audioOnly) return
+        audioOnly = false
+        ListeningMediaService.stop(activity.applicationContext)
+        player?.let {
+            it.trackSelectionParameters = it.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false).build()
+        }
+    }
+
+    private fun audioStartupSource() = AudioOnlyStartupRecovery.Source(
+        currentBvid, currentCid, localSource, BilibiliSessionGate.generation(),
+    )
 
     /** 保留当前位置与播放状态，优先复用当前分 P 的新鲜 DASH 候选。 */
     private fun switchQuality(quality: Int) {
@@ -1526,6 +1580,7 @@ class NativePlaybackController(
             return
         }
         val nativePlayer = player ?: return
+        abandonPendingDefaultAudioOnly()
         val requestToken = createPlaybackRequestToken()
         val reusable = latestPlaybackSources?.let { reuseDashQuality(it, quality, requestToken) }
         val shouldResume = nativePlayer.playWhenReady
@@ -1645,8 +1700,10 @@ class NativePlaybackController(
                             CoursePlaybackSourcePolicy.isInvalidCookieSnapshot(error.state, partial = false)))
                     ) {
                         revokeOnlineCoursePlayback(message)
-                    } else {
+                    } else if (canContinueAsGuest) {
                         reportError(message)
+                    } else {
+                        reportMediaError(message)
                     }
                 }
             }
@@ -3173,7 +3230,7 @@ class NativePlaybackController(
         availableQualities = sources.qualities
         val (videoUrl, audioUrl) = currentMediaUrls(sources)
         if (audioOnly && !isSafeMediaUrl(audioUrl)) {
-            reportError("当前视频没有可用的独立音轨，暂不能省流收听。")
+            reportMediaError("当前视频没有可用的独立音轨，暂不能省流收听。")
             return
         }
         val displayTitle = buildMediaDisplayTitle()
@@ -3269,8 +3326,9 @@ class NativePlaybackController(
     }
 
     /** 使正在执行的播放数据请求失效，防止释放或切换后继续改动播放器。 */
-    private fun invalidatePlaybackRequests() {
+    private fun invalidatePlaybackRequests(preserveAudioStartupRecovery: Boolean = false) {
         playbackRequestToken += 1L
+        if (!preserveAudioStartupRecovery) audioOnlyStartupRecovery.clear()
     }
 
     /** 判断后台数据是否仍属于当前视频、分P和最新清晰度请求。 */
@@ -3389,6 +3447,7 @@ class NativePlaybackController(
 
     /** 在播放器主线程撤销旧课程，应用和系统媒体会话都失去可继续播放的媒体项。 */
     private fun revokeOnlineCoursePlayback(message: String) {
+        abandonPendingDefaultAudioOnly()
         invalidatePlaybackRequests()
         latestPlaybackSources = null
         resumeWhenForeground = false
@@ -3396,8 +3455,32 @@ class NativePlaybackController(
         reportError(message)
     }
 
+    /** Acknowledging setAudioOnly does not mean Media3 prepared the audio. */
+    private fun reportMediaError(message: String) {
+        if (!audioOnlyStartupRecovery.isPending || !audioOnly || !localCourseValid()) {
+            reportError(message)
+            return
+        }
+        val restore = audioOnlyStartupRecovery.takeOnFailure(
+            audioStartupSource(), player?.playWhenReady == true, hostPaused,
+        )
+        if (restore != null) {
+            // Stay on the same source and preserve the current transport intent.
+            // Authorization failures take the separate reportError / revoke paths.
+            try {
+                setAudioOnly(false, restoring = restore)
+            } catch (_: IllegalStateException) {
+                // The course may have been revoked between detecting the failure and reopening.
+                if (playbackPhase != PHASE_ERROR) reportError("无法恢复原视频，请重试。")
+            }
+            return
+        }
+        reportError(message)
+    }
+
     /** 将错误状态连同用户能理解的说明发送到 Flutter 播放页面。 */
     private fun reportError(message: String) {
+        abandonPendingDefaultAudioOnly()
         playbackPrepared = false
         pendingStartPositionMs = 0L
         restoredPositionMs = 0L

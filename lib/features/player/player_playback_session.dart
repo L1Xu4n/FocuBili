@@ -38,10 +38,6 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
   bool _externalNavigationSuspended = false;
   bool _audioOnlyAutoApplied = false;
   void Function(PlaybackSnapshot)? _observeDefaultAudioSource;
-  ({String bvid, int cid, bool local})? _autoAudioOnlySource;
-  Duration _autoAudioOnlyPosition = Duration.zero;
-  bool _autoAudioOnlyResume = true;
-  bool _autoAudioOnlyRestoring = false;
   void Function(PlaybackSnapshot)? _observeSourceStartup;
 
   int get _partSwitchGeneration;
@@ -771,73 +767,16 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
         _playbackSnapshot.audioOnly) {
       return;
     }
-    final snapshot = _playbackSnapshot;
-    _autoAudioOnlySource = snapshot.sourceIdentity;
-    _autoAudioOnlyPosition = snapshot.position;
-    _autoAudioOnlyResume = snapshot.isPlaying || snapshot.playRequested == true;
     try {
-      await (service as ListeningPlaybackService).setAudioOnly(true);
+      if (service is NativePlaybackService) {
+        await service.enableDefaultAudioOnly();
+      } else {
+        await (service as ListeningPlaybackService).setAudioOnly(true);
+      }
     } on Exception catch (_) {
       // Native platform errors and desktop source failures are both optional-mode failures.
-      _autoAudioOnlySource = null;
     } on StateError catch (_) {
       // 桌面端音源尚未就绪或缺少独立音轨时保持视频播放。
-      _autoAudioOnlySource = null;
-    }
-  }
-
-  /// 观察自动听视频切换的异步结果，Android 失败时恢复视频画面与进度。
-  void _observeAutoAudioOnlyResult(PlaybackSnapshot snapshot) {
-    final source = _autoAudioOnlySource;
-    if (source == null || snapshot.sourceIdentity != source) return;
-    if (_autoAudioOnlyRestoring) {
-      if (snapshot.phase == PlaybackPhase.ready) {
-        _autoAudioOnlySource = null;
-        _autoAudioOnlyRestoring = false;
-        unawaited(_restoreAutoAudioOnlyPlaybackIntent());
-      } else if (snapshot.phase == PlaybackPhase.error) {
-        _autoAudioOnlySource = null;
-        _autoAudioOnlyRestoring = false;
-      }
-      return;
-    }
-    if (snapshot.phase == PlaybackPhase.ready) {
-      _autoAudioOnlySource = null;
-    } else if (snapshot.phase == PlaybackPhase.error) {
-      _autoAudioOnlyRestoring = true;
-      unawaited(_restoreVideoAfterAutoAudioOnlyFailure());
-    }
-  }
-
-  /// 把自动听视频切换失败恢复回视频，并保留切换前的位置与播放意图。
-  Future<void> _restoreVideoAfterAutoAudioOnlyFailure() async {
-    final service = _playbackService;
-    if (service is! ListeningPlaybackService || !mounted) {
-      _autoAudioOnlySource = null;
-      _autoAudioOnlyRestoring = false;
-      return;
-    }
-    try {
-      await (service as ListeningPlaybackService).setAudioOnly(false);
-    } catch (_) {
-      _autoAudioOnlySource = null;
-      _autoAudioOnlyRestoring = false;
-    }
-  }
-
-  /// 恢复自动切换前的位置与播放意图；失败时保留当前状态，不覆盖后端错误提示。
-  Future<void> _restoreAutoAudioOnlyPlaybackIntent() async {
-    try {
-      if (_autoAudioOnlyPosition > Duration.zero) {
-        await _playbackService.seekTo(_autoAudioOnlyPosition);
-      }
-      if (_autoAudioOnlyResume) {
-        await _playbackService.play();
-      } else {
-        await _playbackService.pause();
-      }
-    } catch (_) {
-      // 恢复失败时保持当前状态。
     }
   }
 
@@ -847,7 +786,6 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
       return;
     }
     _observeSourceStartup?.call(snapshot);
-    _observeAutoAudioOnlyResult(snapshot);
     if (_externalNavigationSuspended && snapshot.isPlaying) {
       final service = _playbackService;
       if (service is! NativePlaybackService || service.ownsPlatformChannel) {
@@ -869,6 +807,7 @@ mixin _PlayerPlaybackSession on State<PlayerPage> {
         snapshot.sleepTimerRemaining == Duration.zero &&
         !snapshot.isPlaying;
     if (sleepExpired) {
+      _observeDefaultAudioSource = null;
       _stopPendingPlaybackNavigation();
     }
     final bool abRepeatConsumesEnd = _observeAbRepeatSnapshot(

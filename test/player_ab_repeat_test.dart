@@ -180,6 +180,8 @@ class AbPlayback extends FeedbackPlayback implements ListeningPlaybackService {
   @override
   Future<void> setAudioOnly(bool enabled) => _mode(audio: enabled);
   @override
+  Future<void> enableDefaultAudioOnly() => setAudioOnly(true);
+  @override
   Future<void> selectQuality(int quality) => _mode(quality: quality);
   @override
   Future<void> setSleepTimer(Duration? duration) async {

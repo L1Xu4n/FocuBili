@@ -1,4 +1,9 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:focubili/features/player/player_page.dart';
+import 'package:focubili/platform/app_platform.dart';
+import 'package:focubili/services/listening_playback_service.dart';
 import 'package:focubili/models/video_preview.dart';
 import 'package:focubili/services/desktop_playback_source_service.dart';
 import 'package:focubili/services/native_playback_service.dart';
@@ -6,7 +11,8 @@ import 'package:focubili/services/playback_preferences_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'player_ab_repeat_test.dart'
-    show AbPlayback, abVideo, menu, mountAb, unmountAb;
+    show AbOverlay, AbPlayback, abVideo, menu, mountAb, unmountAb;
+import 'review_pr24_regression_test.dart' show ReviewOfflineLibrary;
 
 /// Replays the events that a nested player receives from Android's shared channel.
 class _OpeningPlayback extends AbPlayback {
@@ -53,35 +59,131 @@ class _OpeningPlayback extends AbPlayback {
   }
 }
 
-/// Simulates Android's asynchronous switch: the method call returns first and
-/// the actual failure arrives later through the playback state stream.
-class _AsyncFailingAudioPlayback extends _OpeningPlayback {
+/// Simulates the desktop backend: it reports transport intent but no source ID.
+class _DesktopOpeningPlayback extends Fake
+    implements PlaybackService, ListeningPlaybackService {
+  final backend = _OpeningPlayback();
   @override
-  Future<void> setAudioOnly(bool enabled) async {
-    requests.add(enabled);
-    final before = current;
-    emit(
-      before.copyWith(
+  Stream<PlaybackSnapshot> get states => backend.states;
+  @override
+  Future<int?> initialize() async => null;
+  @override
+  Future<SavedPlaybackState?> loadSavedPlaybackState(String bvid) async => null;
+  @override
+  Future<SystemPlaybackLevels> getSystemPlaybackLevels() =>
+      backend.getSystemPlaybackLevels();
+  @override
+  Future<void> openVideo(
+    VideoPreview video, {
+    VideoPart? part,
+    int quality = 64,
+    Duration? initialPosition,
+    PlaybackCodecPreference? codecPreference,
+    bool preferDataSaving = false,
+  }) async {
+    backend.emit(
+      const PlaybackSnapshot(
         phase: PlaybackPhase.loading,
-        isPlaying: false,
-        duration: Duration.zero,
+        playRequested: true,
+        duration: Duration(minutes: 2),
       ),
     );
-    if (enabled) {
-      emit(
-        before.copyWith(
-          phase: PlaybackPhase.error,
-          audioOnly: true,
-          message: '音轨不可用',
-        ),
-      );
-    } else {
-      emit(before.copyWith(phase: PlaybackPhase.ready, audioOnly: false));
-    }
   }
+
+  @override
+  Future<void> play() async {
+    backend.plays++;
+    backend.emit(backend.current.copyWith(playRequested: true));
+  }
+
+  @override
+  Future<void> pause() => backend.pause();
+  @override
+  Future<void> setAudioOnly(bool enabled) => backend.setAudioOnly(enabled);
+  @override
+  Future<void> dispose() => backend.dispose();
 }
 
 void main() {
+  testWidgets('原生默认听视频只由通道拥有者发起，手动路径不启用自动失败回退', (tester) async {
+    const channel = MethodChannel('com.focubili.app/playback');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      return null;
+    });
+    final older = NativePlaybackService();
+    final current = NativePlaybackService();
+    try {
+      await older.enableDefaultAudioOnly();
+      await current.enableDefaultAudioOnly();
+      await current.setAudioOnly(false);
+      expect(calls.map((call) => call.method), [
+        'setAudioOnly',
+        'setAudioOnly',
+      ]);
+      expect(calls.map((call) => call.arguments), [
+        {'enabled': true, 'restoreVideoOnFailure': true},
+        {'enabled': false},
+      ]);
+    } finally {
+      await older.dispose();
+      await current.dispose();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      );
+    }
+  });
+
+  for (final resumeBeforeReady in [false, true]) {
+    testWidgets('桌面空格暂停不取消默认听视频（就绪前继续：$resumeBeforeReady）', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PlaybackPreferencesService.defaultAudioOnlyKey: true,
+      });
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final playback = _DesktopOpeningPlayback();
+      final backend = playback.backend;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            video: abVideo,
+            appPlatform: AppPlatform.windows,
+            playbackService: playback,
+            playerOverlayService: AbOverlay(),
+            offlineVideoService: ReviewOfflineLibrary(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(backend.pauses, 1);
+      expect(backend.current.playRequested, isFalse);
+      if (resumeBeforeReady) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(backend.plays, 1);
+      }
+      backend.emit(
+        backend.current.copyWith(
+          phase: PlaybackPhase.ready,
+          isPlaying: resumeBeforeReady,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(backend.requests, [true]);
+      expect(backend.current.audioOnly, isTrue);
+      expect(backend.current.playRequested, resumeBeforeReady);
+      await unmountAb(tester);
+    });
+  }
+
   testWidgets('默认听视频仅在当前媒体就绪后启动一次，手动关闭后不再抢回', (tester) async {
     SharedPreferences.setMockInitialValues({
       PlaybackPreferencesService.defaultAudioOnlyKey: true,
@@ -130,21 +232,4 @@ void main() {
       await unmountAb(tester);
     });
   }
-
-  testWidgets('自动听视频异步失败后恢复视频、原位置与播放状态', (tester) async {
-    SharedPreferences.setMockInitialValues({
-      PlaybackPreferencesService.defaultAudioOnlyKey: true,
-    });
-    final playback = _AsyncFailingAudioPlayback();
-    await mountAb(tester, playback);
-    playback.report(PlaybackPhase.loading);
-    playback.report(PlaybackPhase.ready);
-    await tester.pumpAndSettle();
-    expect(playback.requests, [true, false]);
-    expect(playback.seeks, [const Duration(seconds: 20)]);
-    expect(playback.current.audioOnly, isFalse);
-    expect(playback.current.isPlaying, isTrue);
-    expect(tester.takeException(), isNull);
-    await unmountAb(tester);
-  });
 }
