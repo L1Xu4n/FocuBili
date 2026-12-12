@@ -80,6 +80,45 @@ Future<void> _openSettingsLevel(WidgetTester tester, Key entryKey) async {
 
 /// 注册设置页专注勿扰开关、说明和系统权限入口测试。
 void main() {
+  testWidgets('无极倍速开关与任意小数长按倍速独立保存', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    const preferences = PlaybackPreferencesService();
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: PersonalizationSettingsPage(appPlatform: AppPlatform.android),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byKey(const Key('settings-search'));
+    await tester.enterText(search, '无极倍速');
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const Key('enable-stepless-playback-speed'));
+    await tester.ensureVisible(toggle);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect((await preferences.load()).enableSteplessPlaybackSpeed, isFalse);
+    await tester.enterText(search, '自定义长按倍速');
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const Key('long-press-speed-preference'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    final input = find.byKey(const Key('long-press-speed-input'));
+    await tester.enterText(input, '0.49');
+    await tester.pumpAndSettle();
+    final save = find.widgetWithText(FilledButton, '保存');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await tester.enterText(input, '0.95');
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final loaded = await preferences.load();
+    expect(loaded.longPressPlaybackSpeed, 0.95);
+    expect(loaded.enableSteplessPlaybackSpeed, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('播放与专注可保存保留天数，缩短时立即清理完成记录', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final preferences = AppBehaviorPreferencesService();

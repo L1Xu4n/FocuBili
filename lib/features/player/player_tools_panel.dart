@@ -47,6 +47,7 @@ enum _PlayerMoreMenuAction {
     'sleep-timer-menu-item',
     Icons.bedtime_outlined,
   ),
+  mirror(_PlayerToolGroup.picture, 'player-mirror-toggle', Icons.flip_rounded),
   fitContain(
     _PlayerToolGroup.picture,
     'video-fit-mode-contain',
@@ -301,6 +302,13 @@ extension _PlayerToolsView on _PlayerPageState {
       _fitTool(_PlayerMoreMenuAction.fitContain, _VideoFitMode.contain),
       _fitTool(_PlayerMoreMenuAction.fitCover, _VideoFitMode.cover),
       _fitTool(_PlayerMoreMenuAction.fitStretch, _VideoFitMode.stretch),
+      _playerTool(
+        _PlayerMoreMenuAction.mirror,
+        '镜像翻转',
+        toggled: _videoMirrored,
+        detail: _videoMirrored ? '已开启' : '未开启',
+        enabled: !listening,
+      ),
       if (!_activeVideo.isCourse)
         _playerTool(_PlayerMoreMenuAction.blockVideo, '屏蔽该视频'),
       _playerTool(
@@ -499,7 +507,7 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
         _PlayerToolRow(
           key: Key(item.action.key),
           item: item,
-          segment: fit,
+          segment: fit && item.selected != null,
           onPressed: item.enabled ? () => _dismiss(item.action) : null,
         ),
     ];
@@ -516,10 +524,12 @@ class _PlayerToolsPanelState extends State<_PlayerToolsPanel> {
           if (fit)
             Row(
               spacing: 4,
-              children: [for (final row in rows) Expanded(child: row)],
-            )
-          else
-            ...rows,
+              children: [
+                for (final row in rows.where((row) => row.segment))
+                  Expanded(child: row),
+              ],
+            ),
+          ...rows.where((row) => !row.segment),
         ],
       ),
     );

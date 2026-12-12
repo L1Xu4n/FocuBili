@@ -360,24 +360,29 @@ extension _PlayerControlsView on _PlayerPageState {
 
   /// 按当前画面比例模式返回保留黑边、裁切填充或拉伸后的 Texture 布局。
   Widget _buildFittedVideoOutput(Widget texture, double aspectRatio) {
+    final output = Transform.flip(
+      key: const Key('player-video-mirror'),
+      flipX: _videoMirrored,
+      child: texture,
+    );
     switch (_videoFitMode) {
       case _VideoFitMode.contain:
         return Center(
           child: AspectRatio(
             key: const Key('video-fit-contain'),
             aspectRatio: aspectRatio,
-            child: texture,
+            child: output,
           ),
         );
       case _VideoFitMode.cover:
         return _buildScaledVideoOutput(
-          texture: texture,
+          texture: output,
           aspectRatio: aspectRatio,
           fit: BoxFit.cover,
         );
       case _VideoFitMode.stretch:
         return _buildScaledVideoOutput(
-          texture: texture,
+          texture: output,
           aspectRatio: aspectRatio,
           fit: BoxFit.fill,
         );

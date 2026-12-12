@@ -10,6 +10,8 @@ mixin _PlayerGestureCoordinator on State<PlayerPage>, _PlayerPlaybackSession {
   static const Duration _gestureFeedbackDuration = Duration(seconds: 3);
   static const _desktopRightHoldDelay = Duration(milliseconds: 350);
   static const _desktopRightHoldSpeed = 3.0;
+  static const double _steplessSpeedDeadZone = 16;
+  static const double _steplessSpeedPerPixel = 0.02;
   static const double _fullscreenBottomGestureExclusionHeight = 72;
   static const double _fullscreenTopGestureExclusionHeight = 56;
   static const double _fullscreenHorizontalGestureSideExclusionWidth = 48;
@@ -32,10 +34,14 @@ mixin _PlayerGestureCoordinator on State<PlayerPage>, _PlayerPlaybackSession {
   PhysicalKeyboardKey? _desktopRightKey;
   Timer? _desktopRightTimer;
   bool _desktopRightHeld = false;
-  double get _activeTemporarySpeed =>
-      _temporarySpeedSource == _TemporarySpeedSource.keyboard
-      ? _desktopRightHoldSpeed
-      : _playbackPreferences.longPressPlaybackSpeed;
+  double _activeTemporarySpeed =
+      PlaybackPreferences.defaultLongPressPlaybackSpeed;
+  double _temporarySpeedStart =
+      PlaybackPreferences.defaultLongPressPlaybackSpeed;
+
+  bool get _steplessTemporarySpeed =>
+      _temporarySpeedSource == _TemporarySpeedSource.pointer &&
+      _playbackPreferences.enableSteplessPlaybackSpeed;
   @override
   bool _horizontalScrubbing = false;
   double? _requestedNormalSpeed;
@@ -277,7 +283,25 @@ mixin _PlayerGestureCoordinator on State<PlayerPage>, _PlayerPlaybackSession {
       _keyboardSpeedMayBeApplied = true;
     }
     _stopControlsAutoHideTimer();
-    setState(() => _temporarySpeedActive = true);
+    setState(() {
+      _temporarySpeedActive = true;
+      _temporarySpeedStart = speed;
+      _activeTemporarySpeed = speed;
+    });
+    unawaited(_queuePlaybackSpeed(speed, temporary: true));
+  }
+
+  /// 仅在长按识别成功后调整倍速；初始死区避免手指轻微移动误触。
+  void _updateTemporarySpeed(LongPressMoveUpdateDetails details) {
+    if (!_temporarySpeedActive || !_steplessTemporarySpeed) return;
+    final dx = details.localOffsetFromOrigin.dx;
+    final distance = (dx.abs() - _steplessSpeedDeadZone)
+        .clamp(0.0, double.infinity);
+    final speed = PlaybackPreferences.normalizeLongPressPlaybackSpeed(
+      _temporarySpeedStart + dx.sign * distance * _steplessSpeedPerPixel,
+    );
+    if (speed == _activeTemporarySpeed) return;
+    setState(() => _activeTemporarySpeed = speed);
     unawaited(_queuePlaybackSpeed(speed, temporary: true));
   }
 

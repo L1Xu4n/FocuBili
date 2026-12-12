@@ -125,7 +125,7 @@ void main() {
       for (final settings in [
         <String, Object>{
           'playback_preferences.speeds': ['0.5', '1', '5', '1.23'],
-          'playback_preferences.long_press_speed': 1.0,
+          'playback_preferences.long_press_speed': 0.95,
           'playback_preferences.control_scale':
               PlaybackPreferences.minControlScale,
           'playback_preferences.subtitle_font_size':
@@ -278,7 +278,7 @@ void main() {
           ['NaN'],
           ['Infinity'],
         ],
-        'playback_preferences.long_press_speed': [0.99, 5.01, 2.1],
+        'playback_preferences.long_press_speed': [0.49, 5.01, 2.123],
         'playback_preferences.control_scale': [0.79, 2.01, 1.03],
         'playback_preferences.subtitle_font_size': [11.99, 36.01, 16.5],
         PlaybackPreferencesService.subtitleOpacityKey: [.299, 1.01, '0.8'],
@@ -433,6 +433,7 @@ void main() {
         'playback_preferences.action_animation',
         'playback_preferences.show_note_time_markers',
         'playback_preferences.two_finger_video_transform',
+        PlaybackPreferencesService.steplessPlaybackSpeedKey,
         'playback_preferences.prefer_offline_cache',
         DeviceSettingsRuntimeAdapter.enabledKey,
         DeviceSettingsRuntimeAdapter.notificationsKey,

@@ -130,6 +130,9 @@ extension _PlayerPageView on _PlayerPageState {
             dragStartBehavior: DragStartBehavior.down,
             // 长按开始函数应用预设临时倍速，横向快进由独立拖动手势负责。
             onLongPressStart: gesturesEnabled ? _startTemporarySpeed : null,
+            onLongPressMoveUpdate: gesturesEnabled
+                ? _updateTemporarySpeed
+                : null,
             // 长按结束函数恢复原倍速，不改变播放位置。
             onLongPressEnd: gesturesEnabled ? _stopTemporarySpeed : null,
             // 长按取消函数恢复界面状态且不提交未确认的进度。

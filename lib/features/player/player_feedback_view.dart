@@ -371,7 +371,9 @@ extension _PlayerFeedbackView on _PlayerPageState {
               if (_temporarySpeedActive)
                 PlayerNoticeCard(
                   key: const Key('temporary-triple-speed'),
-                  message: _activeTemporarySpeed == 3
+                  message: _steplessTemporarySpeed
+                      ? '无极倍速·${PlaybackPreferences.speedLabel(_activeTemporarySpeed)}'
+                      : _activeTemporarySpeed == 3
                       ? '三倍速中>>'
                       : '$_activeTemporarySpeed倍速中>>',
                 ),
