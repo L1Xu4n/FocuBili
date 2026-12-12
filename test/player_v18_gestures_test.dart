@@ -309,9 +309,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
   for (final enabled in [true, false]) {
-    testWidgets('长按横滑倍速开关、死区与松手恢复 enabled=$enabled', (
-      tester,
-    ) async {
+    testWidgets('长按横滑倍速开关、死区与松手恢复 enabled=$enabled', (tester) async {
       const preferences = PlaybackPreferencesService();
       await preferences.saveLongPressPlaybackSpeed(2.35);
       await preferences.saveSteplessPlaybackSpeedEnabled(enabled);

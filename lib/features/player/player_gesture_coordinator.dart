@@ -295,8 +295,8 @@ mixin _PlayerGestureCoordinator on State<PlayerPage>, _PlayerPlaybackSession {
   void _updateTemporarySpeed(LongPressMoveUpdateDetails details) {
     if (!_temporarySpeedActive || !_steplessTemporarySpeed) return;
     final dx = details.localOffsetFromOrigin.dx;
-    final distance = (dx.abs() - _steplessSpeedDeadZone)
-        .clamp(0.0, double.infinity);
+    final displacement = dx.abs() - _steplessSpeedDeadZone;
+    final distance = displacement.clamp(0.0, double.infinity);
     final speed = PlaybackPreferences.normalizeLongPressPlaybackSpeed(
       _temporarySpeedStart + dx.sign * distance * _steplessSpeedPerPixel,
     );
