@@ -94,7 +94,7 @@ void main() {
         kind: PointerDeviceKind.mouse,
       );
       await tester.pump(const Duration(milliseconds: 650));
-      expect(find.text('3.25倍速中>>'), findsOneWidget);
+      expect(find.text('无极倍速·3.25x'), findsOneWidget);
       await first.cancel();
       await tester.pump();
       final second = await tester.startGesture(
@@ -111,7 +111,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(playback.appliedSpeeds, [3.25, 1.5]);
       expect(playback.rate, 1.5);
-      expect(find.text('3.25倍速中>>'), findsNothing);
+      expect(find.text('无极倍速·3.25x'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -132,7 +132,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(playback.currentCid, 102);
     expect(playback.speedsAtOpen, [1.0, 1.5]);
-    expect(find.text('4.5倍速中>>'), findsNothing);
+    expect(find.text('无极倍速·4.5x'), findsNothing);
     await hold.up();
     await tester.pumpAndSettle();
     expect(playback.current.speed, 1.5);
@@ -302,12 +302,46 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 650));
     expect(playback.rate, 2.5);
-    expect(find.text('2.5倍速中>>'), findsOneWidget);
+    expect(find.text('无极倍速·2.5x'), findsOneWidget);
     await hold.up();
     await tester.pumpAndSettle();
     expect(playback.rate, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  for (final enabled in [true, false]) {
+    testWidgets('长按横滑倍速开关、死区与松手恢复 enabled=$enabled', (tester) async {
+      const preferences = PlaybackPreferencesService();
+      await preferences.saveLongPressPlaybackSpeed(2.35);
+      await preferences.saveSteplessPlaybackSpeedEnabled(enabled);
+      final playback = _LevelsPlayback();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(video: video, playbackService: playback),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final center = tester.getCenter(find.byKey(const Key('player-surface')));
+      final hold = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(playback.rate, 2.35);
+      await hold.moveBy(const Offset(10, 0));
+      await tester.pump();
+      expect(playback.rate, 2.35);
+      await hold.moveBy(const Offset(31, 0));
+      await tester.pump();
+      expect(playback.rate, enabled ? 2.85 : 2.35);
+      if (enabled) {
+        expect(find.text('无极倍速·2.85x'), findsOneWidget);
+      }
+      await hold.moveBy(const Offset(-82, 0));
+      await tester.pump();
+      expect(playback.rate, enabled ? 1.85 : 2.35);
+      await hold.cancel();
+      await tester.pumpAndSettle();
+      expect(playback.rate, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   for (final initiallyHidden in [true, false]) {
     testWidgets('系统取消侧滑后清除提示并恢复自动隐藏：hidden=$initiallyHidden', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);

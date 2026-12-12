@@ -128,6 +128,7 @@ class UnifiedExportService {
     'playback_preferences.wifi_default_quality',
     'playback_preferences.mobile_default_quality',
     'playback_preferences.long_press_speed',
+    PlaybackPreferencesService.steplessPlaybackSpeedKey,
     'focus_preferences.enable_do_not_disturb',
     'app_behavior.account_read_only',
     'app_behavior.search_history_enabled',

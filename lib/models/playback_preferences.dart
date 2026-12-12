@@ -137,10 +137,19 @@ class PlaybackPreferences {
   static const defaultSpeeds = <double>[0.75, 1, 1.25, 1.5, 2, 3];
   static const double defaultLongPressPlaybackSpeed = 3;
 
-  /// 限制长按倍速为 1–5 倍，以 0.25 倍为步长，损坏配置沿用三倍速。
-  static double normalizeLongPressPlaybackSpeed(double value) => value.isFinite
-      ? (value.clamp(1, 5) * 4).round() / 4
-      : defaultLongPressPlaybackSpeed;
+  static const double minLongPressPlaybackSpeed = 0.5;
+  static const double maxLongPressPlaybackSpeed = 5;
+
+  /// 长按倍速支持播放后端范围内的小数，精确至 0.01 倍。
+  static double normalizeLongPressPlaybackSpeed(double value) {
+    if (!value.isFinite) return defaultLongPressPlaybackSpeed;
+    final clamped = value.clamp(
+      minLongPressPlaybackSpeed,
+      maxLongPressPlaybackSpeed,
+    );
+    return (clamped * 100).round() / 100;
+  }
+
   static const double defaultSubtitleFontSize = 16;
   static const double minSubtitleFontSize = 12;
   static const double maxSubtitleFontSize = 36;
@@ -204,6 +213,7 @@ class PlaybackPreferences {
     this.wifiOnlyOfflineDownloads = false,
     this.playbackSpeeds = defaultSpeeds,
     this.longPressPlaybackSpeed = defaultLongPressPlaybackSpeed,
+    this.enableSteplessPlaybackSpeed = true,
   });
 
   final bool enableDoubleTapSeek;
@@ -229,6 +239,7 @@ class PlaybackPreferences {
   final bool wifiOnlyOfflineDownloads;
   final List<double> playbackSpeeds;
   final double longPressPlaybackSpeed;
+  final bool enableSteplessPlaybackSpeed;
 
   /// 返回只替换指定字段的新配置，避免页面直接修改旧对象。
   PlaybackPreferences copyWith({
@@ -255,6 +266,7 @@ class PlaybackPreferences {
     bool? wifiOnlyOfflineDownloads,
     List<double>? playbackSpeeds,
     double? longPressPlaybackSpeed,
+    bool? enableSteplessPlaybackSpeed,
   }) {
     return PlaybackPreferences(
       mode: mode ?? this.mode,
@@ -300,6 +312,8 @@ class PlaybackPreferences {
       longPressPlaybackSpeed: longPressPlaybackSpeed == null
           ? this.longPressPlaybackSpeed
           : normalizeLongPressPlaybackSpeed(longPressPlaybackSpeed),
+      enableSteplessPlaybackSpeed:
+          enableSteplessPlaybackSpeed ?? this.enableSteplessPlaybackSpeed,
     );
   }
 }

@@ -774,11 +774,52 @@ class _PersonalizationSettingsPageState
 
   /// 选择长按倍速，保存失败保留旧配置并提示，松手后的播放速度不受影响。
   Future<void> _editLongPressPlaybackSpeed() async {
-    final speed = await _chooseSetting(
-      title: '自定义长按倍速',
-      choices: [for (var quarter = 4; quarter <= 20; quarter++) quarter / 4],
-      selected: _preferences.longPressPlaybackSpeed,
-      labelFor: PlaybackPreferences.speedLabel,
+    var value = _preferences.longPressPlaybackSpeed.toString();
+    final speed = await showDialog<double>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, updateDialog) {
+          final parsed = double.tryParse(value.trim());
+          final valid =
+              parsed != null &&
+              parsed.isFinite &&
+              parsed ==
+                  PlaybackPreferences.normalizeLongPressPlaybackSpeed(parsed);
+          return AlertDialog(
+            title: const Text('自定义长按倍速'),
+            content: TextFormField(
+              key: const Key('long-press-speed-input'),
+              initialValue: value,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: InputDecoration(
+                labelText: '倍速',
+                helperText: '0.5–5 倍，最多两位小数',
+                errorText: valid ? null : '请输入有效倍速',
+                suffixText: 'x',
+              ),
+              onChanged: (text) => updateDialog(() => value = text),
+              onFieldSubmitted: (_) {
+                if (valid) Navigator.of(dialogContext).pop(parsed);
+              },
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: valid
+                    ? () => Navigator.of(dialogContext).pop(parsed)
+                    : null,
+                child: const Text('保存'),
+              ),
+            ],
+          );
+        },
+      ),
     );
     if (speed == null || !mounted) return;
     setState(() => _saving = true);
@@ -796,6 +837,30 @@ class _PersonalizationSettingsPageState
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('长按倍速保存失败，请重试。')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  /// 保存无极倍速手势开关，失败时保留已保存的偏好。
+  Future<void> _setSteplessPlaybackSpeedEnabled(bool enabled) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await widget.preferencesService.saveSteplessPlaybackSpeedEnabled(enabled);
+      if (mounted) {
+        setState(
+          () => _preferences = _preferences.copyWith(
+            enableSteplessPlaybackSpeed: enabled,
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无极倍速设置保存失败，请重试。')));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -1896,6 +1961,14 @@ class _PersonalizationSettingsPageState
           ),
           trailing: const Icon(Icons.chevron_right),
           onTap: _saving ? null : _editPlaybackSpeeds,
+        ),
+        SwitchListTile.adaptive(
+          key: const Key('enable-stepless-playback-speed'),
+          value: _preferences.enableSteplessPlaybackSpeed,
+          onChanged: _saving ? null : _setSteplessPlaybackSpeedEnabled,
+          secondary: const SettingsIconSlot(icon: Icons.speed_rounded),
+          title: const Text('无极倍速'),
+          subtitle: const Text('长按后左右拖动调节临时倍速，直接横滑仍调节进度。'),
         ),
         ListTile(
           key: const Key('long-press-speed-preference'),

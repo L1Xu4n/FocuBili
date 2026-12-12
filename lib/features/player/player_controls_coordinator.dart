@@ -24,6 +24,7 @@ mixin _PlayerControlsCoordinator
   );
   static const double _expandedPartItemHeight = 76;
   bool _desktopWindowActive = true;
+  bool _videoMirrored = false;
   bool get _playerToolsOpen;
 
   /// 说明控制层已经安排自动隐藏，供播放快照协调器避免重复创建计时器。
@@ -836,6 +837,12 @@ mixin _PlayerControlsCoordinator
         return;
       case _PlayerMoreMenuAction.sleepTimer:
         unawaited(_showSleepTimerDialog());
+        return;
+      case _PlayerMoreMenuAction.mirror:
+        setState(() => _videoMirrored = !_videoMirrored);
+        _showAdjustmentFeedback(_videoMirrored ? '镜像翻转已开启' : '镜像翻转已关闭');
+        _scheduleSeekFeedbackClear();
+        _showPlayerControls();
         return;
       case _PlayerMoreMenuAction.fitContain:
         _changeVideoFitMode(_VideoFitMode.contain);

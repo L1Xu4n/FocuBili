@@ -4806,13 +4806,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 650));
 
     expect(service._speed, 3);
-    expect(find.text('三倍速中>>'), findsOneWidget);
+    expect(find.text('无极倍速·3x'), findsOneWidget);
 
     await gesture.up();
     await tester.pump();
     expect(service._speed, 1);
     await tester.pumpAndSettle();
-    expect(find.text('三倍速中>>'), findsNothing);
+    expect(find.text('无极倍速·3x'), findsNothing);
   });
 
   /// 验证清单最后一项完播后由用户确认完成，不会再按视频分 P 自动连播。
