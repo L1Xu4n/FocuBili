@@ -1497,6 +1497,37 @@ void main() {
     expect(find.text('打开 B 站网页登录'), findsOneWidget);
   });
 
+  testWidgets('Cookie 教程可放大截图并返回原表单', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LoginPage(
+          platformServices: PlatformServices.forPlatform(AppPlatform.windows),
+        ),
+      ),
+    );
+    expect(find.text('查看教程'), findsNothing);
+    await tester.tap(find.text('Cookie'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'test-input');
+    await tester.tap(find.text('查看教程'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cookie 登录教程'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('放大查看网络选项卡'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('网络选项卡'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('返回登录'), 300);
+    await tester.tap(find.text('返回登录'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'test-input',
+    );
+    expect(find.text('使用 Cookie 登录'), findsOneWidget);
+  });
+
   /// 验证 Windows 登录页保留扫码和 Cookie，并把不稳定的密码入口明确标记为待开发。
   testWidgets('Windows 登录页提供扫码密码和Cookie入口', (WidgetTester tester) async {
     await tester.pumpWidget(

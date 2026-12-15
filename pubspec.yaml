@@ -123,6 +123,7 @@ flutter:
   # 保留应用图标源文件，便于 Flutter 页面或其他平台后续复用。
   assets:
     - assets/icon/focubili_icon.png
+    - assets/login/
     # 鼓励语料单独保存，后续可直接编辑文案而无需修改 Dart 逻辑。
     - assets/data/focus_encouragements.json
 
