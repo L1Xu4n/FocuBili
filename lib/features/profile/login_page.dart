@@ -10,6 +10,7 @@ import '../../platform/platform_capabilities.dart';
 import '../../platform/platform_services.dart';
 import '../../services/bilibili_auth_service.dart';
 import '../../services/bilibili_qr_login_service.dart';
+import 'cookie_login_guide_page.dart';
 import 'official_web_login_page.dart';
 
 /// 标识登录首页提供的手机号、密码和 Cookie 三种入口。
@@ -205,7 +206,21 @@ class _LoginPageState extends State<LoginPage> {
                 ? '仅粘贴你自己账号的 Cookie。内容只写入系统加密凭据存储。'
                 : '仅粘贴你自己账号的 Cookie。内容只写入本应用的 WebView 会话容器。',
           ),
-          const SizedBox(height: 14),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _submitting
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CookieLoginGuidePage(),
+                      ),
+                    ),
+              icon: const Icon(Icons.help_outline_rounded, size: 18),
+              label: const Text('查看教程'),
+            ),
+          ),
+          const SizedBox(height: 6),
           TextField(
             controller: _cookieController,
             obscureText: _obscureCookie,
