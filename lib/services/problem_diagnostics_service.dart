@@ -13,6 +13,8 @@ import '../platform/platform_services.dart';
 import '../core/build_metadata.g.dart';
 import 'app_layout_preferences_service.dart';
 import 'focus_notification_service.dart';
+import 'network_diagnostics.dart';
+import 'subtitle_diagnostic_log.dart';
 import 'webview_environment_service.dart';
 
 /// 定义读取问题诊断本机存储的可替换入口，便于单元测试使用内存偏好设置。
@@ -306,6 +308,7 @@ class ProblemDiagnosticEntry {
   String get categoryLabel => switch (category) {
     'riskControl' => '播放错误 / 请求限制',
     'network' => '网络错误',
+    'selfCheck' => '网络自检',
     'playback' => '播放错误',
     'playbackRequest' => '播放请求',
     'videoMetadataRequest' => '视频资料请求',
@@ -317,6 +320,10 @@ class ProblemDiagnosticEntry {
   String get operationLabel => switch (operation) {
     'load_play_url' => '获取视频播放地址',
     'search_video' => '搜索视频',
+    'qr_generate' => '生成二维码',
+    'qr_poll' => '查询扫码结果',
+    'check_api' => '视频接口自检',
+    'check_passport' => '扫码接口自检',
     'open_video_detail' => '获取视频详情',
     'flutter_framework' => 'Flutter 界面运行',
     'dart_runtime' => 'Dart 运行时',
@@ -446,11 +453,21 @@ class ProblemDiagnosticsService {
 
   static const String _storageKey = 'focubili_problem_diagnostics_v1';
 
-  /// 最多保存二十条错误，既足够定位最近问题，也避免本机偏好设置无限增长。
+  /// 页面展示 20 条，完整 ZIP 最多保留 200 条，避免偏好文件无限增长。
   static const int maximumRecentErrors = 20;
+  static const int maximumStoredEvents = 200;
 
   // 请求结果与紧随其后的播放器错误可能同时到达，所有实例共用写入队列。
-  static Future<void> _pendingWrites = Future<void>.value();
+  static Future<void>? _pendingWrites;
+
+  static Future<void> _enqueue(Future<void> Function() write) {
+    final previous = _pendingWrites ?? Future<void>.value();
+    final operation = previous.then((_) => write());
+    _pendingWrites = operation;
+    return operation.whenComplete(() {
+      if (identical(_pendingWrites, operation)) _pendingWrites = null;
+    });
+  }
 
   static const MethodChannel _deviceChannel = MethodChannel(
     'com.focubili.app/device_status',
@@ -482,7 +499,9 @@ class ProblemDiagnosticsService {
   /// 读取当前设备已保存的最近错误，损坏记录会被自动忽略。
   Future<List<ProblemDiagnosticEntry>> loadRecentErrors({
     bool strict = false,
+    bool all = false,
   }) async {
+    final limit = all ? maximumStoredEvents : maximumRecentErrors;
     try {
       final SharedPreferences preferences = await _preferencesLoader();
       final String? rawJson = preferences.getString(_storageKey);
@@ -508,10 +527,10 @@ class ProblemDiagnosticsService {
         if (record == null && strict) {
           throw const FormatException('Unsupported diagnostic record');
         }
-        if (record != null && records.length < maximumRecentErrors) {
+        if (record != null && records.length < limit) {
           records.add(strict ? _sanitizeEntry(record) : record);
         }
-        if (!strict && records.length >= maximumRecentErrors) {
+        if (!strict && records.length >= limit) {
           break;
         }
       }
@@ -661,6 +680,30 @@ class ProblemDiagnosticsService {
     );
   }
 
+  Future<void> recordTransportFailure(String operation, Object error) {
+    final issue = NetworkIssue.classify(error);
+    return record(
+      ProblemDiagnosticEntry(
+        occurredAt: _clock(),
+        category: 'network',
+        operation: operation,
+        description: issue.label,
+        errorCode: error is SocketException ? error.osError?.errorCode : null,
+        additionalInfo: {'issue': issue.name},
+      ),
+    );
+  }
+
+  Future<void> recordCheck(NetworkCheckResult result) => record(
+    ProblemDiagnosticEntry(
+      occurredAt: _clock(),
+      category: 'selfCheck',
+      operation: 'check_${result.endpoint.name}',
+      description: result.message,
+      additionalInfo: result.stages,
+    ),
+  );
+
   /// 记录未预期框架或运行时错误；只保留安全异常类名，不保存异常原文和堆栈。
   Future<void> recordUnexpectedError({
     required String operation,
@@ -682,14 +725,14 @@ class ProblemDiagnosticsService {
 
   /// 将一条已脱敏记录写入设备，并只保留最新的固定数量。
   Future<void> record(ProblemDiagnosticEntry entry) {
-    final operation = _pendingWrites.then((_) => _recordEntry(entry));
-    _pendingWrites = operation;
-    return operation;
+    return _enqueue(() => _recordEntry(entry));
   }
 
   Future<void> _recordEntry(ProblemDiagnosticEntry entry) async {
     try {
-      final List<ProblemDiagnosticEntry> existing = await loadRecentErrors();
+      final List<ProblemDiagnosticEntry> existing = await loadRecentErrors(
+        all: true,
+      );
       final ProblemDiagnosticEntry safeEntry = _sanitizeEntry(entry);
       final List<ProblemDiagnosticEntry> records =
           <ProblemDiagnosticEntry>[safeEntry, ...existing]..sort(
@@ -697,7 +740,7 @@ class ProblemDiagnosticsService {
                 right.occurredAt.compareTo(left.occurredAt),
           );
       final List<ProblemDiagnosticEntry> limited = records
-          .take(maximumRecentErrors)
+          .take(maximumStoredEvents)
           .toList(growable: false);
       final SharedPreferences preferences = await _preferencesLoader();
       await preferences.setString(
@@ -715,12 +758,12 @@ class ProblemDiagnosticsService {
 
   /// 清空本机诊断记录；登录状态、观看记录、笔记和学习清单不会受到影响。
   Future<void> clearRecentErrors() {
-    final operation = _pendingWrites.then((_) => _clearRecentErrors());
-    _pendingWrites = operation;
-    return operation;
+    return _enqueue(_clearRecentErrors);
   }
 
   Future<void> _clearRecentErrors() async {
+    NetworkTrace.clear();
+    SubtitleDiagnosticLog.instance.clear();
     try {
       final SharedPreferences preferences = await _preferencesLoader();
       await preferences.remove(_storageKey);
@@ -734,11 +777,13 @@ class ProblemDiagnosticsService {
   Future<ProblemDiagnosticsSnapshot> loadSnapshot({
     bool refreshWebViewInfo = false,
     bool strictStorage = false,
+    bool all = false,
   }) async {
+    await _pendingWrites;
     final List<Object> values = await Future.wait<Object>(<Future<Object>>[
       _loadVersionSafely(),
       _loadDeviceInfoSafely(),
-      loadRecentErrors(strict: strictStorage),
+      loadRecentErrors(strict: strictStorage, all: all),
       _loadReminderDiagnosticsSafely(),
     ]);
     final DiagnosticDeviceInfo deviceInfo = values[1] as DiagnosticDeviceInfo;
@@ -762,6 +807,30 @@ class ProblemDiagnosticsService {
     final ProblemDiagnosticsSnapshot snapshot = await loadSnapshot(
       strictStorage: strictStorage,
     );
+    return formatReport(snapshot);
+  }
+
+  String formatSummary(ProblemDiagnosticsSnapshot snapshot) {
+    final text = StringBuffer()
+      ..writeln(
+        'FocuBili ${snapshot.appVersion} · ${snapshot.deviceInfo.systemLabel}',
+      )
+      ..writeln(
+        '${snapshot.deviceInfo.model} · ${formatDiagnosticDateTime(snapshot.generatedAt)}',
+      );
+    if (snapshot.recentErrors.isEmpty) text.writeln('暂无诊断记录');
+    for (final entry in snapshot.recentErrors.take(5)) {
+      final time = formatDiagnosticDateTime(entry.occurredAt).split(' ').last;
+      final code = entry.errorCode == null ? '' : ' (${entry.errorCode})';
+      final description = entry.description;
+      text.writeln(
+        '$time ${entry.operationLabel}$code · ${description.length > 70 ? '${description.substring(0, 70)}…' : description}',
+      );
+    }
+    return text.toString().trimRight();
+  }
+
+  String formatReport(ProblemDiagnosticsSnapshot snapshot) {
     final StringBuffer text = StringBuffer()
       ..writeln('FocuBili 问题诊断')
       ..writeln()
@@ -1036,6 +1105,7 @@ class ProblemDiagnosticsService {
     return switch (value.trim()) {
       'riskControl' => 'riskControl',
       'network' => 'network',
+      'selfCheck' => 'selfCheck',
       'playback' => 'playback',
       'playbackRequest' => 'playbackRequest',
       'videoMetadataRequest' => 'videoMetadataRequest',

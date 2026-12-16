@@ -299,7 +299,7 @@ class _AboutPageState extends State<AboutPage> {
                   icon: Icons.bug_report_outlined,
                 ),
                 title: const Text('问题诊断'),
-                subtitle: const Text('查看最近错误并复制脱敏诊断信息'),
+                subtitle: const Text('网络自检、复制简报或导出完整日志'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 // 问题诊断入口函数只打开本机页面；诊断内容仅在用户点击复制后才进入剪贴板。
                 onTap: () => Navigator.of(

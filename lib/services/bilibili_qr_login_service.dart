@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'bilibili_auth_service.dart';
+import 'network_diagnostics.dart';
+import 'problem_diagnostics_service.dart';
 
 /// 保存 B 站官方扫码登录二维码内容和后续轮询使用的一次性键。
 class BilibiliQrLoginSession {
@@ -190,10 +192,16 @@ class BilibiliQrLoginService {
   static Future<BilibiliQrHttpResponse> _requestOfficialEndpoint(
     Uri endpoint,
   ) async {
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
+    final recovery = CertificateRecovery.shared;
+    final watch = Stopwatch()..start();
+    HttpClient? client;
     try {
-      final HttpClientRequest request = await client.getUrl(endpoint);
+      final request = await recovery.open(endpoint, () {
+        client?.close(force: true);
+        final http = client = recovery.createClient()
+          ..connectionTimeout = const Duration(seconds: 15);
+        return http.getUrl(endpoint);
+      });
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       request.headers.set(
         HttpHeaders.userAgentHeader,
@@ -210,17 +218,32 @@ class BilibiliQrLoginService {
       final List<String> cookies = response.cookies
           .map((Cookie cookie) => '${cookie.name}=${cookie.value}')
           .toList(growable: false);
+      NetworkTrace.record(
+        endpoint,
+        elapsedMs: watch.elapsedMilliseconds,
+        status: response.statusCode,
+      );
       return BilibiliQrHttpResponse(
         statusCode: response.statusCode,
         body: body,
         cookies: cookies,
       );
-    } on TimeoutException {
-      throw const BilibiliQrLoginException('扫码登录请求超时，请检查网络。');
-    } on SocketException {
-      throw const BilibiliQrLoginException('无法连接扫码登录服务，请检查网络。');
+    } catch (error) {
+      NetworkTrace.record(
+        endpoint,
+        elapsedMs: watch.elapsedMilliseconds,
+        error: error,
+      );
+      final issue = NetworkIssue.classify(error);
+      unawaited(
+        ProblemDiagnosticsService().recordTransportFailure(
+          endpoint.path.endsWith('/poll') ? 'qr_poll' : 'qr_generate',
+          error,
+        ),
+      );
+      throw BilibiliQrLoginException('扫码登录：${issue.label}。');
     } finally {
-      client.close(force: true);
+      client?.close(force: true);
     }
   }
 }

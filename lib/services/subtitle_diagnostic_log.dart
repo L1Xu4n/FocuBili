@@ -121,6 +121,32 @@ class SubtitleDiagnosticLog {
     if (_events.length > 80) _events.removeAt(0);
   }
 
+  void clear() => _events.clear();
+
+  // Cross-video exports omit video identifiers, hashes and track IDs.
+  List<Map<String, Object>> get exportEvents => [
+    for (final event in _events)
+      {
+        for (final entry in event.entries)
+          if (const {
+            'seq',
+            'stage',
+            'source',
+            'httpStatus',
+            'apiCode',
+            'cueCount',
+            'bytes',
+            'durationMs',
+            'maxCueEndMs',
+            'selectionGeneration',
+            'endpoint',
+            'signed',
+            'errorCode',
+          }.contains(entry.key))
+            entry.key: entry.value,
+      },
+  ];
+
   String report({String? bvid, int? cid}) => [
     'FocuBili subtitle provenance (memory only; no text, cookies or URLs)',
     'Metadata requests use bvid/cid; aid is not sent. responseAid is from the server.',

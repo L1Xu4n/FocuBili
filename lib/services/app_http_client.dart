@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'network_diagnostics.dart';
+
 /// 区分共享长连接池用途，避免图片批量拉取挤占 API 请求连接槽位。
 enum AppHttpClientPoolKind { api, publicImage }
 
@@ -115,9 +117,17 @@ class AppHttpTransport {
   final Map<AppHttpClientPoolKind, HttpClient> _pools =
       <AppHttpClientPoolKind, HttpClient>{};
 
+  SecurityContext? _poolContext;
+
   HttpClient _obtainPoolClient(AppHttpClientPoolKind kind) {
+    final recovery = CertificateRecovery.shared;
+    if (_poolContext != recovery.context) {
+      // Retire stale trust contexts without interrupting active responses.
+      closePools();
+      _poolContext = recovery.context;
+    }
     return _pools.putIfAbsent(kind, () {
-      return HttpClient()
+      return recovery.createClient()
         ..idleTimeout = defaultIdleTimeout
         ..connectionTimeout = defaultConnectionTimeout
         ..maxConnectionsPerHost = defaultMaxConnectionsPerHost
@@ -142,6 +152,7 @@ class AppHttpTransport {
     if (cancelToken?.isCancelled == true) {
       throw const AppHttpCancelledException();
     }
+    final watch = Stopwatch()..start();
     final bool usesInjectedClient = _clientFactory != null;
     final bool usesZonedOverride =
         !usesInjectedClient && HttpOverrides.current != null;
@@ -207,7 +218,13 @@ class AppHttpTransport {
         if (normalizedMethod == 'GET') {
           HttpClientRequest opened;
           try {
-            opened = await client.getUrl(uri);
+            opened = ownsClient
+                ? await client.getUrl(uri)
+                : await CertificateRecovery.shared.open(
+                    uri,
+                    () => _obtainPoolClient(pool).getUrl(uri),
+                    cancelled: () => terminated,
+                  );
           } on NoSuchMethodError {
             opened = await client.openUrl(normalizedMethod, uri);
           }
@@ -393,7 +410,22 @@ class AppHttpTransport {
     }());
 
     try {
-      return await completer.future;
+      final result = await completer.future;
+      NetworkTrace.record(
+        uri,
+        elapsedMs: watch.elapsedMilliseconds,
+        status: result.statusCode,
+      );
+      return result;
+    } catch (error) {
+      if (error is! AppHttpCancelledException) {
+        NetworkTrace.record(
+          uri,
+          elapsedMs: watch.elapsedMilliseconds,
+          error: error,
+        );
+      }
+      rethrow;
     } finally {
       deadline.cancel();
       removeCancelListener();
@@ -407,7 +439,7 @@ class AppHttpTransport {
     }
   }
 
-  /// 仅用于测试清理或应用退出时回收共享池连接。
+  /// 证书刷新、测试清理或应用退出时回收共享池连接。
   void closePools({bool force = false}) {
     for (final HttpClient client in _pools.values) {
       client.close(force: force);
