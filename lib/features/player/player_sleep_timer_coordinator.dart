@@ -75,9 +75,7 @@ class _CustomSleepTimerValueDialogState
         decoration: InputDecoration(
           labelText: _durationMode ? '分钟数' : '播放次数',
           hintText: _durationMode ? '例如：25' : '例如：3',
-          helperText: _durationMode
-              ? '可输入 1～10080 分钟（最长 7 天）'
-              : '当前这一轮也计入次数，可输入 1～9999 次',
+          helperText: _durationMode ? '可输入 1～10080 分钟' : '可输入 1～9999 次，含当前播放',
           errorText: _errorText,
         ),
         // 键盘提交函数复用确认按钮的校验，输入无效时不会关闭对话框。
@@ -206,14 +204,14 @@ mixin _PlayerSleepTimerCoordinator
     final tail =
         '${minutes.toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
     return seconds == 0
-        ? '剩余时间：00:00（已到期）'
+        ? '剩余时间：已到期'
         : '剩余时间：${hours > 0 ? '${hours.toString().padLeft(2, '0')}:' : ''}$tail 后暂停';
   }
 
   /// 显示按次数暂停的实时余量，而不是设置时的总次数。
   String _sleepCountStatus() => _remainingSleepPlayCount == null
       ? '剩余次数：未设置'
-      : '剩余次数：$_remainingSleepPlayCount 次后暂停（含当前这一轮）';
+      : '剩余次数：$_remainingSleepPlayCount 次后暂停';
 
   /// 返回当前定时关闭设置的简短菜单文字。
   String get _sleepTimerMenuStatus {
@@ -239,7 +237,7 @@ mixin _PlayerSleepTimerCoordinator
     _SleepTimerChoice? selected = await showDialog<_SleepTimerChoice>(
       context: context,
       builder: (BuildContext dialogContext) => SimpleDialog(
-        title: const Text('定时关闭（到时暂停）'),
+        title: const Text('定时关闭'),
         children: <Widget>[
           _SleepTimerStatusPanel(
             timeStatus: _sleepTimeStatus,

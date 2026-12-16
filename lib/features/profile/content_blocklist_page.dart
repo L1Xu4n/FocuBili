@@ -14,19 +14,19 @@ const _videoRules = [
 ];
 
 String _kindLabel(ContentBlockKind kind) => switch (kind) {
-  ContentBlockKind.creatorUid => 'UID（精确）',
-  ContentBlockKind.creatorName => '完整昵称（精确）',
-  ContentBlockKind.creatorKeyword => '昵称关键词（包含）',
-  ContentBlockKind.videoTag => '完整视频标签（精确）',
-  ContentBlockKind.videoTitleKeyword => '标题关键词（包含）',
+  ContentBlockKind.creatorUid => 'UID',
+  ContentBlockKind.creatorName => '完整昵称',
+  ContentBlockKind.creatorKeyword => '昵称关键词',
+  ContentBlockKind.videoTag => '完整视频标签',
+  ContentBlockKind.videoTitleKeyword => '标题关键词',
 };
 
 String _kindHelp(ContentBlockKind kind) => switch (kind) {
-  ContentBlockKind.creatorUid => '输入数字 UID，只匹配该账号，不受改名影响。',
-  ContentBlockKind.creatorName => '匹配完整昵称。不同账号同名也会命中，改名后可能不再匹配。',
-  ContentBlockKind.creatorKeyword => '昵称包含这段文字即匹配，不匹配视频标题。',
-  ContentBlockKind.videoTag => '匹配一个完整的标签，不匹配标签的一部分。缺少标签数据时不按此规则屏蔽。',
-  ContentBlockKind.videoTitleKeyword => '视频标题包含这段文字即匹配，不匹配昵称或标签。',
+  ContentBlockKind.creatorUid => '输入数字 UID，不受改名影响。',
+  ContentBlockKind.creatorName => '匹配完整昵称。',
+  ContentBlockKind.creatorKeyword => '屏蔽昵称包含该关键词的 UP 主。',
+  ContentBlockKind.videoTag => '匹配完整的视频标签。',
+  ContentBlockKind.videoTitleKeyword => '屏蔽标题包含该关键词的视频。',
 };
 
 /// Manages local rules and the exact-ID blocks added from overflow menus.
@@ -170,7 +170,7 @@ class _ContentBlocklistPageState extends State<ContentBlocklistPage> {
                 scrollable: true,
                 title: const Text('规则范围和缺失资料'),
                 content: const Text(
-                  '缺少标签时不匹配标签规则。UP 主投稿优先用视频作者，列表未提供作者时可用该投稿页的 UP 主资料。合集来源或有冲突的多个来源不会被当成作者。收藏、学习清单、观看记录和笔记不会被删除，B 站账号也不会被修改。',
+                  '仅在本机过滤搜索、投稿与订阅内容，不删除已保存的收藏、学习清单、观看记录和笔记，也不会修改 B 站账号。',
                 ),
                 actions: [
                   TextButton(
@@ -209,9 +209,7 @@ class _ContentBlocklistPageState extends State<ContentBlocklistPage> {
                       entry.value.isEmpty ? 'UID ${entry.key}' : entry.value,
                     ),
                     subtitle: Text(
-                      entry.value.isEmpty
-                          ? 'UID（精确）'
-                          : 'UID ${entry.key} · 精确匹配',
+                      entry.value.isEmpty ? 'UID' : 'UID ${entry.key}',
                     ),
                     leading: IconButton(
                       key: Key('edit-creator-uid-${entry.key}'),

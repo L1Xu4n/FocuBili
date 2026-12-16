@@ -67,7 +67,10 @@ class BetaReleaseTests(unittest.TestCase):
                 beta.plan("13", "a" * 40, source)
         repository = Path(__file__).resolve().parents[1]
         source = (repository / "pubspec.yaml").read_text(encoding="utf-8")
-        self.assertGreaterEqual(beta.plan("13", "a" * 40, source)["buildNumber"], 2038)
+        current = beta.plan("1", "a" * 40, source)
+        self.assertGreaterEqual(current["buildNumber"], 2039)
+        self.assertEqual(current["releaseVersion"], "2.0.0-beta.1")
+        self.assertEqual(current["debVersion"], f"2.0.0~beta.1+{current['buildNumber']}")
 
     def test_archived_preview_floor_tracks_all_known_apk_verification_records(self):
         repository = Path(__file__).resolve().parents[1]

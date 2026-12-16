@@ -1,11 +1,14 @@
 import 'package:focubili/features/common/app_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/subscription.dart';
 
 /// Shared compact presentation for the feed and the home card. Images never
 /// dictate row height; long titles remain available to assistive technology.
 class SubscriptionFeedTile extends StatelessWidget {
+  /// Receives the feed item and any row actions from its host.
   const SubscriptionFeedTile({
     super.key,
     required this.item,
@@ -24,13 +27,16 @@ class SubscriptionFeedTile extends StatelessWidget {
   final Widget? actions;
   final bool compact, historical;
 
+  /// Formats a local publication date for compact feed metadata.
   static String date(DateTime? value) => value == null
       ? '未知'
       : '${value.toLocal().month.toString().padLeft(2, '0')}-${value.toLocal().day.toString().padLeft(2, '0')}';
 
+  /// Aligns a rounded cover and readable metadata at compact widths.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = (constraints.maxWidth * .32).clamp(
@@ -60,13 +66,13 @@ class SubscriptionFeedTile extends StatelessWidget {
                       ),
                     ExcludeSemantics(
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(10),
                         child: SizedBox(
                           key: ValueKey('subscription-cover-${item.bvid}'),
                           width: width,
                           height: width * 9 / 16,
                           child: ColoredBox(
-                            color: theme.colorScheme.surfaceContainerHighest,
+                            color: tokens.surfaceSubtle,
                             child: item.coverUrl.isEmpty
                                 ? const Icon(Icons.video_library_outlined)
                                 : AppNetworkImage(
@@ -98,7 +104,10 @@ class SubscriptionFeedTile extends StatelessWidget {
                             item.title,
                             maxLines: compact ? 2 : 3,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: tokens.text,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -106,7 +115,7 @@ class SubscriptionFeedTile extends StatelessWidget {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              color: tokens.textSecondary,
                             ),
                           ),
                           const SizedBox(height: 4),
@@ -114,9 +123,9 @@ class SubscriptionFeedTile extends StatelessWidget {
                             historical
                                 ? '历史内容 · 发布 ${date(item.publishedAt)}'
                                 : '${item.collectionAdded ? '合集新增 · ' : ''}发布 ${date(item.publishedAt)}',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.primary,
-                            ),
+                            style: v7TabularFiguresStyle(
+                              theme.textTheme.labelSmall,
+                            ).copyWith(color: tokens.textMuted),
                           ),
                         ],
                       ),

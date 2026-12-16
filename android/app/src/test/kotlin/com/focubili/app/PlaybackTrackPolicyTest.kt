@@ -7,6 +7,78 @@ import org.junit.Test
 
 /** 验证部分视频播放失败对应的编码优先级与缓存隔离规则。 */
 class PlaybackTrackPolicyTest {
+    /** 验证软上限包含 140 kbps，并处理全部超限、未知码率及空列表。 */
+    @Test
+    fun dataSavingAudioPrefersHighestWithinLimitThenLowestKnown() {
+        // 直接用码率构造各档位，测试排序规则本身。
+        fun selected(vararg rates: Long) = PlaybackTrackPolicy.dataSavingAudioTrack(rates.toList()) { it }
+        assertEquals(140_000L, selected(192_000L, 0L, 128_000L, 140_000L))
+        assertEquals(141_000L, selected(192_000L, -1L, 141_000L))
+        assertEquals(-1L, selected(-1L, 0L))
+        assertEquals(null, selected())
+    }
+
+    /** 已确认支持优先；只剩未知音轨时仍保留可尝试的候选，并排除明确不支持的轨道。 */
+    @Test
+    fun dataSavingAudioKeepsUnknownTracksWhenNoConfirmedTrackExists() {
+        val confirmed = 64_000L to AudioDecoderSupport.SUPPORTED
+        val unknown = 128_000L to AudioDecoderSupport.UNKNOWN
+        val rejected = 140_000L to AudioDecoderSupport.UNSUPPORTED
+        assertEquals(confirmed, PlaybackTrackPolicy.dashAudioTrack(
+            listOf(rejected, unknown, confirmed), { it.first }, { it.first }, { it.second },
+        ))
+        assertEquals(unknown, PlaybackTrackPolicy.dashAudioTrack(
+            listOf(rejected, unknown), { it.first }, { it.first }, { it.second },
+        ))
+    }
+
+    /** 没有独立音轨时允许视频单独播放，声明了音轨却没有安全地址时提示错误。 */
+    @Test
+    fun onlyEmptyDashAudioAllowsVideoWithoutAudio() {
+        assertEquals(null, PlaybackTrackPolicy.dashAudioTrack<Long>(
+            emptyList(), { it }, { it }, { AudioDecoderSupport.UNKNOWN },
+        ))
+        val failure = runCatching {
+            PlaybackTrackPolicy.dashAudioTrack<Long>(
+                listOf(null), { it }, { it }, { AudioDecoderSupport.UNKNOWN },
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is PlaybackSourceException)
+        assertEquals("该视频的 DASH 音轨没有可用的 HTTPS 媒体地址。", failure?.message)
+    }
+
+    /** 响应有音轨但设备全部拒绝时，返回可读错误，供播放控制器结束本次请求。 */
+    @Test
+    fun dataSavingAudioReportsExplicitRejection() {
+        val failure = runCatching {
+            PlaybackTrackPolicy.dashAudioTrack(
+                listOf(128_000L, 140_000L), { it }, { it }, { AudioDecoderSupport.UNSUPPORTED },
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is PlaybackSourceException)
+        assertEquals("当前设备无法解码该视频提供的 DASH 音轨。", failure?.message)
+    }
+
+    /** 系统查询或单个解码器异常代表能力未知，后续解码器仍有机会确认支持。 */
+    @Test
+    fun audioProbeSeparatesUnavailableChecksFromUnsupportedFormats() {
+        assertEquals(AudioDecoderSupport.UNKNOWN, PlaybackTrackPolicy.audioDecoderSupport<Int>(
+            { error("decoder query unavailable") }, { false },
+        ))
+        assertEquals(AudioDecoderSupport.UNKNOWN, PlaybackTrackPolicy.audioDecoderSupport(
+            { listOf(1, 2) }, { if (it == 1) error("decoder check unavailable") else false },
+        ))
+        assertEquals(AudioDecoderSupport.SUPPORTED, PlaybackTrackPolicy.audioDecoderSupport(
+            { listOf(1, 2) }, { if (it == 1) error("decoder check unavailable") else true },
+        ))
+        assertEquals(AudioDecoderSupport.UNSUPPORTED, PlaybackTrackPolicy.audioDecoderSupport(
+            { listOf(1, 2) }, { false },
+        ))
+        assertEquals(AudioDecoderSupport.UNSUPPORTED, PlaybackTrackPolicy.audioDecoderSupport<Int>(
+            { emptyList() }, { false },
+        ))
+    }
+
     /** 复现 v1.7 的低清 AVC 压过目标高清 HEVC；新策略必须先满足清晰度。 */
     @Test
     fun requestedHdHevcWinsOver360pAvcInEitherOrder() {

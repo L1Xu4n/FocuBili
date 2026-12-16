@@ -277,6 +277,8 @@ void main() {
       }
       final reset = find.byKey(const Key('reset-ui-text-size'));
       await tester.scrollUntilVisible(reset, 300);
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
       await tester.tap(reset);
       await tester.pumpAndSettle();
       expect(c.scale, 1);

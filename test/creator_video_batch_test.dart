@@ -485,6 +485,11 @@ void main() {
       find.byKey(const ValueKey('save-destination-favorites')),
       findsOneWidget,
     );
+    expect(find.text('收藏夹'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('save-destination-offlineCache')),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(find.text('已选 2'), findsOneWidget);

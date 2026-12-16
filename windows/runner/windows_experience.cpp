@@ -1,11 +1,104 @@
 #include "windows_experience.h"
 #include "fullscreen_mouse_guard.h"
+#include "window_geometry.h"
 
 #include <shobjidl.h>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
+// Synchronous style and position changes can send nested window messages.
+class ScopedFullscreenTransition {
+ public:
+  // Temporarily gives the active transition exclusive ownership of geometry.
+  explicit ScopedFullscreenTransition(bool& transitioning)
+      : transitioning_(transitioning) {
+    transitioning_ = true;
+  }
+
+  // Releases geometry ownership on every exit path.
+  ~ScopedFullscreenTransition() { transitioning_ = false; }
+
+ private:
+  bool& transitioning_;
+};
+
+// Reads a style while accepting zero as a valid result.
+bool ReadWindowStyle(HWND window, int index, LONG_PTR& style) {
+  ::SetLastError(ERROR_SUCCESS);
+  style = ::GetWindowLongPtrW(window, index);
+  return style != 0 || ::GetLastError() == ERROR_SUCCESS;
+}
+
+// Writes a style while accepting a zero previous value.
+bool WriteWindowStyle(HWND window, int index, LONG_PTR style) {
+  ::SetLastError(ERROR_SUCCESS);
+  return ::SetWindowLongPtrW(window, index, style) != 0 ||
+         ::GetLastError() == ERROR_SUCCESS;
+}
+
+// Applies monitor bounds without disturbing focus or Z order on passive updates.
+bool ApplyFullscreenBounds(HWND window, const RECT& target, bool activate) {
+  const UINT flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
+  return ::SetWindowPos(window, activate ? HWND_TOP : nullptr,
+                        target.left, target.top,
+                        RectWidth(target), RectHeight(target),
+                        activate ? flags
+                                 : flags | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+}
+
+// Verifies the actual client bounds in physical screen coordinates.
+bool HasFullscreenClientBounds(HWND window, const RECT& target) {
+  RECT client{};
+  if (!::GetClientRect(window, &client)) {
+    return false;
+  }
+  POINT top_left{client.left, client.top};
+  POINT bottom_right{client.right, client.bottom};
+  if (!::ClientToScreen(window, &top_left) ||
+      !::ClientToScreen(window, &bottom_right)) {
+    return false;
+  }
+  return IsFullscreenClientAligned(
+      {top_left.x, top_left.y, bottom_right.x, bottom_right.y}, target);
+}
+
+// Fits the embedded Flutter view and reports any client query or resize failure.
+bool SyncFlutterView(HWND window) {
+  RECT client{};
+  if (!::GetClientRect(window, &client)) {
+    return false;
+  }
+  const HWND view = ::FindWindowExW(window, nullptr, L"FLUTTERVIEW", nullptr);
+  return view != nullptr &&
+         ::MoveWindow(view, client.left, client.top, RectWidth(client),
+                      RectHeight(client), TRUE) != FALSE;
+}
+
+// Removes the frame and verifies both the view and the monitor-sized client area.
+bool ApplyBorderlessFullscreen(HWND window, const RECT& target, LONG_PTR style,
+                               LONG_PTR ex_style, bool activate) {
+  const LONG_PTR fullscreen_style =
+      (style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+                 WS_SYSMENU | WS_MAXIMIZE)) |
+      WS_VISIBLE;
+  const LONG_PTR fullscreen_ex_style =
+      ex_style & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE |
+                   WS_EX_STATICEDGE);
+  if (!WriteWindowStyle(window, GWL_STYLE, fullscreen_style) ||
+      !WriteWindowStyle(window, GWL_EXSTYLE, fullscreen_ex_style) ||
+      !ApplyFullscreenBounds(window, target, activate)) {
+    return false;
+  }
+  // A nested DPI move may have displaced the frame during the first update.
+  if (!HasFullscreenClientBounds(window, target) &&
+      !ApplyFullscreenBounds(window, target, activate)) {
+    return false;
+  }
+  return SyncFlutterView(window) && HasFullscreenClientBounds(window, target);
+}
+
 /// Reads bounded dimensions without accepting arbitrary integer narrowing.
 int ReadDimension(const flutter::EncodableMap& args, const char* key) {
   const auto item = args.find(flutter::EncodableValue(key));
@@ -90,8 +183,11 @@ bool CopyImage(HWND window, const flutter::EncodableMap& args) {
 WindowsExperience* WindowsExperience::active_mouse_guard_ = nullptr;
 
 /// Registers strictly typed native operations and converts failures into Dart errors.
-WindowsExperience::WindowsExperience(HWND window, flutter::BinaryMessenger* messenger)
-    : window_(window) {
+WindowsExperience::WindowsExperience(
+    HWND window, flutter::BinaryMessenger* messenger,
+    std::function<void()> on_window_manager_ready)
+    : window_(window),
+      on_window_manager_ready_(std::move(on_window_manager_ready)) {
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "com.focubili.app/windows_experience", &flutter::StandardMethodCodec::GetInstance());
   channel_->SetMethodCallHandler([this](const auto& call, auto result) {
@@ -112,6 +208,28 @@ WindowsExperience::WindowsExperience(HWND window, flutter::BinaryMessenger* mess
           }
         }
         result->Success(flutter::EncodableValue(SetFullscreen(enabled)));
+      } else if (call.method_name() == "markWindowManagerReady") {
+        if (on_window_manager_ready_) {
+          on_window_manager_ready_();
+        }
+        result->Success(flutter::EncodableValue(true));
+      } else if (call.method_name() == "isWindowFullscreen") {
+        // Report unrestored fullscreen snapshots so Dart can schedule recovery.
+        result->Success(
+            flutter::EncodableValue(window_fullscreen_ || saved_state_.valid));
+      } else if (call.method_name() == "setWindowFullscreen") {
+        const bool* enabled = nullptr;
+        if (args != nullptr) {
+          const auto found = args->find(flutter::EncodableValue("enabled"));
+          if (found != args->end()) {
+            enabled = std::get_if<bool>(&found->second);
+          }
+        }
+        if (enabled == nullptr) {
+          result->Error("invalid_fullscreen_args", "Expected a boolean enabled.");
+          return;
+        }
+        result->Success(flutter::EncodableValue(SetWindowFullscreen(*enabled)));
       } else {
         result->NotImplemented();
       }
@@ -123,8 +241,243 @@ WindowsExperience::WindowsExperience(HWND window, flutter::BinaryMessenger* mess
 
 /// Restores shell state even when a player route is destroyed unexpectedly.
 WindowsExperience::~WindowsExperience() {
-  SetFullscreen(false);
+  ClearFullscreenState();
   channel_->SetMethodCallHandler(nullptr);
+}
+
+// Attempts all saved frame and placement updates and reports their success.
+bool WindowsExperience::RestoreWindowState(const SavedWindowState& state,
+                                           bool fit_work_area) {
+  const bool style_restored =
+      WriteWindowStyle(window_, GWL_STYLE, state.style & ~WS_MAXIMIZE);
+  const bool ex_style_restored =
+      WriteWindowStyle(window_, GWL_EXSTYLE, state.ex_style);
+  WINDOWPLACEMENT restore_placement = state.placement;
+  restore_placement.length = sizeof(WINDOWPLACEMENT);
+  restore_placement.showCmd =
+      state.was_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+  const bool placement_restored =
+      ::SetWindowPlacement(window_, &restore_placement) != FALSE;
+  const bool frame_restored =
+      ::SetWindowPos(window_, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED) != FALSE;
+
+  bool bounds_restored = false;
+  if (fit_work_area && !state.was_maximized) {
+    RECT bounds{};
+    if (::GetWindowRect(window_, &bounds)) {
+      const HMONITOR monitor = ::MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO monitor_info{sizeof(MONITORINFO)};
+      if (monitor != nullptr && ::GetMonitorInfoW(monitor, &monitor_info)) {
+        const RECT fitted = ClampWindowRectToWorkArea(bounds, monitor_info.rcWork);
+        bounds_restored =
+            ::EqualRect(&bounds, &fitted) ||
+            ::SetWindowPos(window_, nullptr, fitted.left, fitted.top,
+                           RectWidth(fitted), RectHeight(fitted),
+                           SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+      }
+    }
+  } else {
+    bounds_restored = true;
+  }
+  const bool view_synced = SyncFlutterView(window_);
+  return style_restored && ex_style_restored && placement_restored &&
+         frame_restored && bounds_restored && view_synced;
+}
+
+// Clears a failed fullscreen entry, retaining the snapshot if restoration failed.
+void WindowsExperience::RollbackFullscreenEntry() {
+  SetFullscreen(false);
+  const bool rolled_back = RestoreWindowState(saved_state_, false);
+  if (rolled_back) {
+    saved_state_ = {};
+  }
+  window_fullscreen_ = false;
+  pending_fullscreen_refresh_ = false;
+  has_pending_refresh_rect_ = false;
+  current_fullscreen_monitor_ = nullptr;
+}
+
+// Reinstates borderless geometry only if the frame and view both fit the monitor.
+bool WindowsExperience::ReapplyFullscreenAfterFailedExit() {
+  const HMONITOR monitor = ::MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO monitor_info{sizeof(MONITORINFO)};
+  LONG_PTR style = 0;
+  LONG_PTR ex_style = 0;
+  if (!::GetMonitorInfoW(monitor, &monitor_info) ||
+      !ReadWindowStyle(window_, GWL_STYLE, style) ||
+      !ReadWindowStyle(window_, GWL_EXSTYLE, ex_style)) {
+    return false;
+  }
+  if (::IsZoomed(window_)) {
+    ::ShowWindow(window_, SW_RESTORE);
+  }
+  if (!ApplyBorderlessFullscreen(window_, monitor_info.rcMonitor, style,
+                                 ex_style, false)) {
+    return false;
+  }
+  current_fullscreen_monitor_ = monitor;
+  return true;
+}
+
+// Commits fullscreen state only after the client area matches the monitor.
+bool WindowsExperience::SetWindowFullscreen(bool enabled) {
+  if (transitioning_fullscreen_) {
+    return false;
+  }
+  if (enabled && window_fullscreen_) {
+    return RefreshFullscreenGeometry();
+  }
+  if (!enabled) {
+    if (!window_fullscreen_ && !saved_state_.valid) {
+      SetFullscreen(false);
+      return true;
+    }
+    if (!::IsWindow(window_)) {
+      ClearFullscreenState();
+      return true;
+    }
+    const ScopedFullscreenTransition transition(transitioning_fullscreen_);
+    SetFullscreen(false);
+    if (saved_state_.valid) {
+      const bool restored = RestoreWindowState(saved_state_, true);
+      if (!restored) {
+        // Preserve the original snapshot so a later exit can retry restoration.
+        window_fullscreen_ = ReapplyFullscreenAfterFailedExit();
+        if (window_fullscreen_) {
+          SetFullscreen(true);
+        } else {
+          current_fullscreen_monitor_ = nullptr;
+        }
+        pending_fullscreen_refresh_ = false;
+        has_pending_refresh_rect_ = false;
+        return false;
+      }
+    }
+    window_fullscreen_ = false;
+    saved_state_ = {};
+    pending_fullscreen_refresh_ = false;
+    has_pending_refresh_rect_ = false;
+    current_fullscreen_monitor_ = nullptr;
+    return true;
+  }
+
+  const HMONITOR monitor = ::MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO monitor_info{sizeof(MONITORINFO)};
+  if (!::GetMonitorInfoW(monitor, &monitor_info)) {
+    return false;
+  }
+  SavedWindowState state;
+  if (!ReadWindowStyle(window_, GWL_STYLE, state.style) ||
+      !ReadWindowStyle(window_, GWL_EXSTYLE, state.ex_style)) {
+    return false;
+  }
+  const bool is_maximized = ::IsZoomed(window_) != FALSE;
+  if (!saved_state_.valid) {
+    state.placement.length = sizeof(WINDOWPLACEMENT);
+    if (!::GetWindowPlacement(window_, &state.placement)) {
+      return false;
+    }
+    state.was_maximized =
+        is_maximized || state.placement.showCmd == SW_SHOWMAXIMIZED;
+    state.valid = true;
+  }
+
+  {
+    const ScopedFullscreenTransition transition(transitioning_fullscreen_);
+    if (!saved_state_.valid) {
+      saved_state_ = state;
+    }
+    if (is_maximized) {
+      ::ShowWindow(window_, SW_RESTORE);
+    }
+    if (!ApplyBorderlessFullscreen(window_, monitor_info.rcMonitor, state.style,
+                                   state.ex_style, true)) {
+      RollbackFullscreenEntry();
+      return false;
+    }
+
+    window_fullscreen_ = true;
+    current_fullscreen_monitor_ = monitor;
+    SetFullscreen(true);
+  }
+
+  if (window_fullscreen_ && pending_fullscreen_refresh_) {
+    const bool has_rect = has_pending_refresh_rect_;
+    const RECT rect = pending_refresh_rect_;
+    pending_fullscreen_refresh_ = false;
+    const bool refreshed = RefreshFullscreenGeometry(has_rect ? &rect : nullptr);
+    if (!refreshed) {
+      const ScopedFullscreenTransition transition(transitioning_fullscreen_);
+      RollbackFullscreenEntry();
+      return false;
+    }
+  }
+  return true;
+}
+
+// Fits the fullscreen window to its monitor without activating or raising it.
+bool WindowsExperience::RefreshFullscreenGeometry(const RECT* preferred_rect) {
+  if (transitioning_fullscreen_) {
+    pending_fullscreen_refresh_ = true;
+    if (preferred_rect != nullptr) {
+      has_pending_refresh_rect_ = true;
+      pending_refresh_rect_ = *preferred_rect;
+    }
+    return true;
+  }
+  if (!window_fullscreen_ || ::IsIconic(window_) ||
+      !::IsWindowVisible(window_)) {
+    return false;
+  }
+  const ScopedFullscreenTransition transition(transitioning_fullscreen_);
+  bool has_hint = preferred_rect != nullptr;
+  RECT hint = has_hint ? *preferred_rect : RECT{};
+  bool aligned = false;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    pending_fullscreen_refresh_ = false;
+    has_pending_refresh_rect_ = false;
+    const HMONITOR monitor =
+        has_hint ? ::MonitorFromRect(&hint, MONITOR_DEFAULTTONEAREST)
+                 : ::MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitor_info{sizeof(MONITORINFO)};
+    aligned = ::GetMonitorInfoW(monitor, &monitor_info) &&
+              ApplyFullscreenBounds(window_, monitor_info.rcMonitor, false) &&
+              SyncFlutterView(window_) &&
+              HasFullscreenClientBounds(window_, monitor_info.rcMonitor);
+    if (aligned) {
+      current_fullscreen_monitor_ = monitor;
+      if (!pending_fullscreen_refresh_) {
+        break;
+      }
+    }
+    has_hint = pending_fullscreen_refresh_ && has_pending_refresh_rect_;
+    if (has_hint) {
+      hint = pending_refresh_rect_;
+    }
+  }
+  if (pending_fullscreen_refresh_) {
+    aligned = false;
+  }
+  pending_fullscreen_refresh_ = false;
+  has_pending_refresh_rect_ = false;
+  if (::GetForegroundWindow() == window_) {
+    SetFullscreen(true);
+  } else {
+    ReleaseMouseGuard();
+  }
+  return aligned;
+}
+
+// Clears state during teardown without touching the window's placement.
+void WindowsExperience::ClearFullscreenState() {
+  SetFullscreen(false);
+  window_fullscreen_ = false;
+  saved_state_ = {};
+  pending_fullscreen_refresh_ = false;
+  has_pending_refresh_rect_ = false;
+  current_fullscreen_monitor_ = nullptr;
 }
 
 /// Marks the window in the shell and guards only its bottom taskbar trigger pixels.
@@ -170,6 +523,7 @@ bool WindowsExperience::RefreshMouseGuard() {
 
 /// Removes the process-owned hook without changing the system taskbar or cursor clipping.
 void WindowsExperience::ReleaseMouseGuard() {
+  fullscreen_monitor_ = nullptr;
   if (active_mouse_guard_ == this) active_mouse_guard_ = nullptr;
   if (mouse_hook_ != nullptr) {
     UnhookWindowsHookEx(mouse_hook_);
@@ -204,17 +558,28 @@ LRESULT CALLBACK WindowsExperience::LowLevelMouseProc(int code, WPARAM message,
   return CallNextHookEx(nullptr, code, message, data);
 }
 
-/// Restores shell marking on activation and releases edge filtering on focus loss.
+/// Tracks fullscreen monitor moves and keeps shell protection tied to focus.
 void WindowsExperience::OnWindowMessage(UINT message, WPARAM wparam) {
   if (message == WM_DESTROY) {
-    SetFullscreen(false);
+    ClearFullscreenState();
   } else if ((message == WM_ACTIVATEAPP && wparam == FALSE) ||
              (message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE)) {
     ReleaseMouseGuard();
-  } else if (fullscreen_ && (message == WM_ACTIVATEAPP || message == WM_ACTIVATE ||
-             message == WM_DISPLAYCHANGE || message == WM_DPICHANGED)) {
+  } else if (fullscreen_ && (message == WM_ACTIVATEAPP || message == WM_ACTIVATE)) {
     SetFullscreen(true);
-  } else if (fullscreen_ && message == WM_WINDOWPOSCHANGED) {
-    RefreshMouseGuard();
+  } else if (message == WM_WINDOWPOSCHANGED) {
+    if (window_fullscreen_ && !transitioning_fullscreen_ &&
+        !::IsIconic(window_) && ::IsWindowVisible(window_)) {
+      const HMONITOR monitor =
+          ::MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+      if (monitor != nullptr && current_fullscreen_monitor_ != nullptr &&
+          monitor != current_fullscreen_monitor_) {
+        RefreshFullscreenGeometry(nullptr);
+        return;
+      }
+    }
+    if (fullscreen_) {
+      RefreshMouseGuard();
+    }
   }
 }

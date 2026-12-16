@@ -96,9 +96,7 @@ class _UnifiedExportPageState extends State<UnifiedExportPage> {
               const Card(
                 child: Padding(
                   padding: EdgeInsets.all(16),
-                  child: Text(
-                    '将所选本机资料保存为 ZIP 文件，包含可阅读的 JSON、Markdown 和笔记截图。登录凭据、Cookie、Token 一律不包含。\n\n资料包可能包含个人笔记和观看记录，请妥善保存。',
-                  ),
+                  child: Text('将所选资料打包为 ZIP 导出，不包含登录凭据与 Cookie，请妥善保存。'),
                 ),
               ),
               TextButton(
@@ -127,9 +125,9 @@ class _UnifiedExportPageState extends State<UnifiedExportPage> {
                   value: _selected.contains(section),
                   title: Text(section.label),
                   subtitle: section == UnifiedExportSection.subtitles
-                      ? const Text('只导出本次运行仍有效的已载入字幕，不会联网获取')
+                      ? const Text('仅导出当前已加载的字幕')
                       : section == UnifiedExportSection.history
-                      ? const Text('包含当前设备可读取的进度和历史，不含登录会话')
+                      ? const Text('包含本机观看进度与历史记录')
                       : null,
                   onChanged: _exporting
                       ? null
@@ -137,9 +135,7 @@ class _UnifiedExportPageState extends State<UnifiedExportPage> {
                 ),
               const Padding(
                 padding: EdgeInsets.all(16),
-                child: Text(
-                  '视频媒体文件不打包，已下载视频请在离线视频页面导出。导入统一数据包可补充本机缺失的项目，其中可恢复的内容以导入预览为准。',
-                ),
+                child: Text('不含视频媒体文件，离线视频请在离线缓存页面导出。'),
               ),
               FilledButton.icon(
                 key: const Key('unified-export-save'),

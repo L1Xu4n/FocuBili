@@ -8,6 +8,8 @@ import '../models/video_note.dart';
 import '../models/player_overlay_data.dart';
 import '../platform/app_platform.dart';
 import 'app_behavior_preferences_service.dart';
+import 'focus_preferences_service.dart';
+import 'media_cache_service.dart';
 import 'native_playback_progress_export.dart';
 import 'subtitle_export_service.dart';
 import 'cached_player_overlay_service.dart';
@@ -15,6 +17,7 @@ import 'playback_preferences_service.dart';
 import 'problem_diagnostics_service.dart';
 import 'subscription_service.dart';
 import 'settings_runtime_adapter.dart';
+import 'settings_transfer_service.dart';
 import 'video_note_export_service.dart';
 import 'video_note_service.dart';
 import 'video_tag_preferences.dart';
@@ -90,7 +93,14 @@ class UnifiedExportService {
   final AppPlatform _platform;
   final Future<Object?> Function() _nativePlaybackProgressLoader;
 
+  static const _validatedSettingsKeys = <String>{
+    FocusPreferencesService.pauseGraceMinutesKey,
+    'appearance.show_unread_badge',
+    'appearance.show_cover_progress',
+    'appearance.tabular_time',
+  };
   static const _settingsKeys = <String>{
+    ..._validatedSettingsKeys,
     'appearance.theme_mode',
     VideoTagPreferences.key,
     'appearance.theme_color',
@@ -104,6 +114,7 @@ class UnifiedExportService {
     'playback_preferences.subtitle_font_size',
     PlaybackPreferencesService.subtitleOpacityKey,
     PlaybackPreferencesService.autoEnableSubtitlesKey,
+    PlaybackPreferencesService.defaultAudioOnlyKey,
     PlaybackPreferencesService.subtitlePriorityKey,
     'playback_preferences.mode',
     'playback_preferences.subtitle_position',
@@ -112,15 +123,19 @@ class UnifiedExportService {
     'playback_preferences.prefer_non_pcdn',
     'playback_preferences.two_finger_video_transform',
     'playback_preferences.prefer_offline_cache',
+    PlaybackPreferencesService.codecPreferenceKey,
+    PlaybackPreferencesService.wifiOnlyOfflineDownloadsKey,
     'playback_preferences.wifi_default_quality',
     'playback_preferences.mobile_default_quality',
     'playback_preferences.long_press_speed',
+    PlaybackPreferencesService.steplessPlaybackSpeedKey,
     'focus_preferences.enable_do_not_disturb',
     'app_behavior.account_read_only',
     'app_behavior.search_history_enabled',
     'app_behavior.watch_history_enabled',
     'app_behavior.wbi_signing_enabled',
     AppBehaviorPreferencesService.noteMarkdownEnabledKey,
+    AppBehaviorPreferencesService.learningCompletedRetentionDaysKey,
     'windows_clipboard_link_detection.enabled',
     'app_update.check_on_start',
     'app_update.ignored_release',
@@ -155,7 +170,7 @@ class UnifiedExportService {
       switch (section) {
         UnifiedExportSection.settings =>
           _settingsKeys.contains(key) ||
-              DeviceSettingsRuntimeAdapter.keys.contains(key),
+              DeviceSettingsRuntimeAdapter.allKeys.contains(key),
         UnifiedExportSection.learning => _learningKeys.contains(key),
         UnifiedExportSection.favorites =>
           key == 'app_favorites.folders_v1' || _favoriteItems.hasMatch(key),
@@ -188,11 +203,17 @@ class UnifiedExportService {
     // Capture one local preferences snapshot before asynchronous image reads.
     final captured = <String, Object?>{
       for (final key in prefs.getKeys())
-        if (!DeviceSettingsRuntimeAdapter.keys.contains(key) &&
+        if (!DeviceSettingsRuntimeAdapter.allKeys.contains(key) &&
             ordered.any((section) => includesKey(section, key)))
           key: prefs.get(key),
     };
     if (sections.contains(UnifiedExportSection.settings)) {
+      // 验证新增的可移植偏好，避免生成包含无效档位或开关的备份。
+      for (final key in _validatedSettingsKeys) {
+        if (captured.containsKey(key)) {
+          SettingsTransferService.validatePortableZipValue(key, captured[key]);
+        }
+      }
       final runtime = await _settingsRuntimeAdapter.readSettings();
       for (final key in DeviceSettingsRuntimeAdapter.subscriptionKeys) {
         if (runtime[key] is! bool) {
@@ -205,6 +226,18 @@ class UnifiedExportService {
         throw const FormatException('Invalid image cache capacity');
       }
       captured[DeviceSettingsRuntimeAdapter.imageCapacityKey] = capacity;
+      if (runtime.containsKey(
+        DeviceSettingsRuntimeAdapter.androidMediaCapacityKey,
+      )) {
+        final androidCapacity =
+            runtime[DeviceSettingsRuntimeAdapter.androidMediaCapacityKey];
+        if (androidCapacity is! int ||
+            !supportedMediaCacheBytes.contains(androidCapacity)) {
+          throw const FormatException('Invalid Android media cache capacity');
+        }
+        captured[DeviceSettingsRuntimeAdapter.androidMediaCapacityKey] =
+            androidCapacity;
+      }
     }
     for (final section in ordered) {
       if (section == UnifiedExportSection.notes) {

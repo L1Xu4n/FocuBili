@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/focus_session.dart';
 import '../../models/focus_statistics.dart';
 import '../../services/focus_share_service.dart';
@@ -17,8 +19,9 @@ Future<void> showFocusSessionSharePreview(
   FocusShareService shareService = const FocusShareService(),
 }) {
   final FocusTimerController? controller = FocusTimerScope.maybeOf(context);
+  final endedEarly = session.status == FocusSessionStatus.endedEarly;
   final Duration fallbackDuration =
-      session.accumulatedFocusDuration > Duration.zero
+      endedEarly || session.accumulatedFocusDuration > Duration.zero
       ? session.accumulatedFocusDuration
       : session.plannedDuration;
   final FocusStatisticsSnapshot? completeSnapshot = controller == null
@@ -36,7 +39,9 @@ Future<void> showFocusSessionSharePreview(
     // 分享预览构建函数使用固定设计卡片，保证不同手机生成相同画面比例。
     builder: (BuildContext dialogContext) => _FocusSharePreviewDialog(
       fileName: 'focubili_focus_${session.id}',
-      shareText: '我在焦点哔哩完成了“${session.goal}”专注任务。',
+      shareText: endedEarly
+          ? '这是我在焦点哔哩的“${session.goal}”专注记录。'
+          : '我在焦点哔哩完成了“${session.goal}”专注任务。',
       shareService: shareService,
       classicCard: FocusSessionShareCard(
         session: session,
@@ -148,10 +153,14 @@ class _FocusSharePreviewDialogState extends State<_FocusSharePreviewDialog> {
   /// 创建带高清捕获边界的预览，屏幕较小时只缩放显示而不降低输出尺寸。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
     return PopScope(
       canPop: !_sharing,
       child: Dialog(
         insetPadding: const EdgeInsets.all(16),
+        backgroundColor: tokens.surface,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxWidth: 460,
@@ -220,9 +229,15 @@ class _FocusSharePreviewDialogState extends State<_FocusSharePreviewDialog> {
                       height: previewHeight,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: RepaintBoundary(
-                          key: _boundaryKey,
-                          child: MediaQuery.withNoTextScaling(child: card),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(24),
+                            boxShadow: tokens.cardShadows,
+                          ),
+                          child: RepaintBoundary(
+                            key: _boundaryKey,
+                            child: MediaQuery.withNoTextScaling(child: card),
+                          ),
                         ),
                       ),
                     ),
@@ -276,7 +291,9 @@ class FocusSessionShareCard extends StatelessWidget {
   /// 创建深色渐变、目标、完成时长和关联视频组成的固定尺寸卡片。
   @override
   Widget build(BuildContext context) {
-    final Duration focused = session.accumulatedFocusDuration > Duration.zero
+    final endedEarly = session.status == FocusSessionStatus.endedEarly;
+    final Duration focused =
+        endedEarly || session.accumulatedFocusDuration > Duration.zero
         ? session.accumulatedFocusDuration
         : session.plannedDuration;
     final Duration today = todayFocusedDuration ?? focused;
@@ -286,7 +303,9 @@ class FocusSessionShareCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const _ShareBrandHeader(kicker: 'FOCUS COMPLETED'),
+          _ShareBrandHeader(
+            kicker: endedEarly ? 'FOCUS SESSION' : 'FOCUS COMPLETED',
+          ),
           const Spacer(),
           const Icon(
             Icons.auto_awesome_rounded,
@@ -294,9 +313,9 @@ class FocusSessionShareCard extends StatelessWidget {
             size: 42,
           ),
           const SizedBox(height: 18),
-          const Text(
-            '今天，也认真完成了一件事。',
-            style: TextStyle(
+          Text(
+            endedEarly ? '本次专注记录' : '今天，也认真完成了一件事。',
+            style: const TextStyle(
               color: Colors.white70,
               fontSize: 15,
               letterSpacing: 0.4,
@@ -346,7 +365,9 @@ class FocusSessionShareCard extends StatelessWidget {
           const SizedBox(height: 18),
           Text(
             _formatShareDate(session.finishedAt ?? session.startedAt),
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
+            style: v7TabularFiguresStyle(
+              const TextStyle(color: Colors.white54, fontSize: 12),
+            ),
           ),
         ],
       ),
@@ -450,7 +471,9 @@ class FocusStatisticsShareCard extends StatelessWidget {
           const Spacer(),
           Text(
             '完成 ${snapshot.completedCount} 次  ·  打断 ${snapshot.interruptionCount} 次  ·  关联视频 ${snapshot.linkedVideoCount} 个',
-            style: const TextStyle(color: Colors.white54, fontSize: 12),
+            style: v7TabularFiguresStyle(
+              const TextStyle(color: Colors.white54, fontSize: 12),
+            ),
           ),
         ],
       ),
@@ -589,10 +612,12 @@ class _ShareMetric extends StatelessWidget {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 19,
-              fontWeight: FontWeight.w800,
+            style: v7TabularFiguresStyle(
+              const TextStyle(
+                color: Colors.white,
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
@@ -623,9 +648,8 @@ class _ShareTrendPainter extends CustomPainter {
     );
     final int verticalStepMinutes = _shareTrendAxisStepMinutes(maximum);
     final int verticalMaximumMinutes = verticalStepMinutes * 3;
-    const TextStyle labelStyle = TextStyle(
-      color: Color(0x99FFFFFF),
-      fontSize: 7,
+    final labelStyle = v7TabularFiguresStyle(
+      const TextStyle(color: Color(0x99FFFFFF), fontSize: 7),
     );
     final TextPainter widestVerticalLabel = TextPainter(
       text: TextSpan(

@@ -87,6 +87,7 @@ Future<void> _mountTools(
   await t.pumpAndSettle();
 }
 
+/// Exercises tools from the player trigger with touch and keyboard input.
 void main() {
   testWidgets(
     'invalidating route-owned playback disposes its modal as well as its player',
@@ -356,6 +357,35 @@ void main() {
     await unmountAb(t);
   });
 
+  testWidgets('mirror toggles the video output independently of fit', (
+    t,
+  ) async {
+    final playback = AbPlayback();
+    final semantics = t.ensureSemantics();
+    await _mountTools(t, playback);
+    final output = find.byKey(const Key('player-video-mirror'));
+    final mirror = find.byKey(const Key('player-mirror-toggle'));
+    expect(t.widget<Transform>(output).transform.entry(0, 0), 1);
+    for (final enabled in [true, false]) {
+      await t.tap(_trigger);
+      await t.pumpAndSettle();
+      await t.ensureVisible(mirror);
+      await t.pumpAndSettle();
+      expect(_toolSemantics(t, mirror).toggled, !enabled);
+      await t.tap(mirror);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<Transform>(output).transform.entry(0, 0),
+        enabled ? -1 : 1,
+      );
+      expect(t.widget<Transform>(output).transform.entry(1, 1), 1);
+      expect(find.byKey(const Key('video-fit-contain')), findsOneWidget);
+    }
+    expect(t.takeException(), isNull);
+    semantics.dispose();
+    await unmountAb(t);
+  });
+
   testWidgets('touch scrolling and rotation leave the same panel open', (
     t,
   ) async {
@@ -436,6 +466,12 @@ void main() {
     expect(playback.listeningRequests, [true]);
     await t.tap(_close);
     await t.pumpAndSettle();
+    final returnToVideo = find.byKey(const Key('audio-only-return-video'));
+    expect(returnToVideo.hitTestable(), findsOneWidget);
+    await t.tap(returnToVideo);
+    await t.pumpAndSettle();
+    expect(playback.listeningRequests, [true, false]);
+    expect(find.byKey(const Key('audio-only-surface')), findsNothing);
     expect(t.takeException(), isNull);
     await unmountAb(t);
   });

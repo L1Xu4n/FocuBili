@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:focubili/services/learning_list_service.dart';
 import 'package:focubili/services/unified_export_service.dart';
 import 'package:focubili/services/unified_restore_preferences.dart';
 
@@ -233,6 +234,68 @@ void main() {
     final restored = jsonDecode(fresh.values[_learning]! as String)['entries'];
     expect(restored.map((row) => row['partCid']), [2, 1]);
     expect(restored.map((row) => row['sortOrder']), [0, 1]);
+  });
+
+  // A present completion time must satisfy the backup's date validation.
+  test('rejects malformed learning task completion times', () {
+    for (final value in [null, 123, '', '   ', 'invalid date']) {
+      expect(
+        () => _read(UnifiedExportSection.learning, {
+          _learning: _learningDoc([
+            {..._entry(_bv, 1), 'status': 'completed', 'completedAt': value},
+          ], []),
+        }),
+        throwsFormatException,
+        reason: 'completedAt = ${jsonEncode(value)}',
+      );
+    }
+  });
+
+  // A valid list can exceed 500 records, and completed records still deduplicate.
+  test('restore counts only unfinished tasks toward learning capacity', () {
+    const limit = LearningListService.maximumEntries;
+    final active = [
+      for (var cid = 1; cid <= limit; cid++) _entry(_bv, cid, order: cid),
+    ];
+    final completed = {
+      ..._entry(_other, 1),
+      'status': 'completed',
+      'completedAt': _now,
+    };
+    final validBackup = _read(UnifiedExportSection.learning, {
+      _learning: _learningDoc([...active, completed], []),
+    });
+    final fresh = UnifiedRestorePreferences.planWrites([validBackup], {});
+    expect(fresh.added, limit + 1);
+    expect(fresh.skipped, 0);
+
+    final fullBackup = _read(UnifiedExportSection.learning, {
+      _learning: _learningDoc([
+        ...active,
+        _entry(_bv, limit + 1, order: limit + 1),
+        completed,
+        {...completed, 'partCid': 2},
+      ], []),
+    });
+    final merged = UnifiedRestorePreferences.planWrites(
+      [fullBackup],
+      {
+        _learning: _learningDoc([completed], []),
+      },
+    );
+    final entries =
+        (jsonDecode(merged.values[_learning]! as String) as Map)['entries']
+            as List;
+    expect(merged.added, limit + 1);
+    expect(merged.skipped, 2);
+    expect(
+      entries.where((row) => row['bvid'] == _bv).map((row) => row['partCid']),
+      orderedEquals(active.map((row) => row['partCid'])),
+    );
+    expect(entries.where((row) => row['status'] == 'completed'), [
+      completed,
+      {...completed, 'partCid': 2, 'sortOrder': limit + 1},
+    ]);
   });
 
   test('never restores focus state or its source-machine paths', () {

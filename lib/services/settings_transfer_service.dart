@@ -9,6 +9,7 @@ import 'app_behavior_preferences_service.dart';
 import 'app_theme_mode_service.dart';
 import 'app_text_scale_service.dart';
 import 'content_blocklist_service.dart';
+import 'focus_preferences_service.dart';
 import 'image_resource_cache.dart';
 import 'media_cache_service.dart';
 import 'playback_preferences_service.dart';
@@ -26,7 +27,15 @@ class SettingsTransferService {
   });
   final Future<SharedPreferences> Function() preferencesLoader;
   final SettingsRuntimeAdapter runtimeAdapter;
-  static Future<void> _writes = Future.value();
+  static int _activeTransactions = 0;
+
+  /// 表示仍有排队、写入或回滚中的设置事务。
+  static bool get hasActiveTransaction => _activeTransactions > 0;
+
+  /// 等到共享策略队列排空，事务错误仍由发起操作的调用方接收。
+  static Future<void> waitForPendingTransactions() =>
+      AppBehaviorPreferencesService.waitForPendingRetentionPolicyWrites();
+
   static const maximumBytes = 2 * 1024 * 1024;
   static const _schema = <String, _SettingType>{
     'app_behavior.account_read_only': _SettingType.boolean,
@@ -34,15 +43,21 @@ class SettingsTransferService {
     'app_behavior.watch_history_enabled': _SettingType.boolean,
     'app_behavior.wbi_signing_enabled': _SettingType.boolean,
     AppBehaviorPreferencesService.noteMarkdownEnabledKey: _SettingType.boolean,
+    AppBehaviorPreferencesService.learningCompletedRetentionDaysKey:
+        _SettingType.integer,
     VideoTagPreferences.key: _SettingType.text,
     'appearance.theme_mode': _SettingType.text,
     'appearance.theme_color': _SettingType.integer,
     'appearance.text_scale': _SettingType.decimal,
     'appearance.layout_orientation': _SettingType.text,
+    'appearance.show_unread_badge': _SettingType.boolean,
+    'appearance.show_cover_progress': _SettingType.boolean,
+    'appearance.tabular_time': _SettingType.boolean,
     'app_update.check_on_start': _SettingType.boolean,
     'app_update.ignored_release': _SettingType.text,
     'windows_clipboard_link_detection.enabled': _SettingType.boolean,
     'focus_preferences.enable_do_not_disturb': _SettingType.boolean,
+    FocusPreferencesService.pauseGraceMinutesKey: _SettingType.integer,
     'playback_preferences.enable_double_tap_seek': _SettingType.boolean,
     'playback_preferences.speeds': _SettingType.stringList,
     'playback_preferences.line_preference': _SettingType.text,
@@ -50,10 +65,12 @@ class SettingsTransferService {
     'playback_preferences.subtitle_position': _SettingType.decimal,
     PlaybackPreferencesService.subtitleOpacityKey: _SettingType.decimal,
     PlaybackPreferencesService.autoEnableSubtitlesKey: _SettingType.boolean,
+    PlaybackPreferencesService.defaultAudioOnlyKey: _SettingType.boolean,
     PlaybackPreferencesService.subtitlePriorityKey: _SettingType.text,
     'playback_preferences.app_volume': _SettingType.decimal,
     'playback_preferences.prefer_non_pcdn': _SettingType.boolean,
     'playback_preferences.long_press_speed': _SettingType.decimal,
+    PlaybackPreferencesService.steplessPlaybackSpeedKey: _SettingType.boolean,
     'playback_preferences.double_tap_regions': _SettingType.json,
     'playback_preferences.action_animation': _SettingType.boolean,
     'playback_preferences.control_scale': _SettingType.decimal,
@@ -61,6 +78,9 @@ class SettingsTransferService {
     'playback_preferences.subtitle_font_size': _SettingType.decimal,
     'playback_preferences.two_finger_video_transform': _SettingType.boolean,
     'playback_preferences.prefer_offline_cache': _SettingType.boolean,
+    PlaybackPreferencesService.codecPreferenceKey: _SettingType.text,
+    PlaybackPreferencesService.wifiOnlyOfflineDownloadsKey:
+        _SettingType.boolean,
     'playback_preferences.wifi_default_quality': _SettingType.integer,
     'playback_preferences.mobile_default_quality': _SettingType.integer,
     'focubili_danmaku_preferences_v1': _SettingType.json,
@@ -72,7 +92,9 @@ class SettingsTransferService {
     DeviceSettingsRuntimeAdapter.enabledKey: _SettingType.boolean,
     DeviceSettingsRuntimeAdapter.notificationsKey: _SettingType.boolean,
     DeviceSettingsRuntimeAdapter.backgroundKey: _SettingType.boolean,
+    DeviceSettingsRuntimeAdapter.wifiOnlyBackgroundKey: _SettingType.boolean,
     DeviceSettingsRuntimeAdapter.imageCapacityKey: _SettingType.integer,
+    DeviceSettingsRuntimeAdapter.androidMediaCapacityKey: _SettingType.integer,
   };
 
   // ZIP restore is deliberately narrower than the overwrite-style settings
@@ -86,6 +108,10 @@ class SettingsTransferService {
     'appearance.theme_mode',
     'appearance.theme_color',
     'appearance.layout_orientation',
+    'appearance.show_unread_badge',
+    'appearance.show_cover_progress',
+    'appearance.tabular_time',
+    FocusPreferencesService.pauseGraceMinutesKey,
     'playback_preferences.enable_double_tap_seek',
     'playback_preferences.speeds',
     'playback_preferences.line_preference',
@@ -93,10 +119,12 @@ class SettingsTransferService {
     'playback_preferences.subtitle_position',
     PlaybackPreferencesService.subtitleOpacityKey,
     PlaybackPreferencesService.autoEnableSubtitlesKey,
+    PlaybackPreferencesService.defaultAudioOnlyKey,
     PlaybackPreferencesService.subtitlePriorityKey,
     'playback_preferences.app_volume',
     'playback_preferences.prefer_non_pcdn',
     'playback_preferences.long_press_speed',
+    PlaybackPreferencesService.steplessPlaybackSpeedKey,
     'playback_preferences.double_tap_regions',
     'playback_preferences.action_animation',
     'playback_preferences.control_scale',
@@ -104,6 +132,8 @@ class SettingsTransferService {
     'playback_preferences.subtitle_font_size',
     'playback_preferences.two_finger_video_transform',
     'playback_preferences.prefer_offline_cache',
+    PlaybackPreferencesService.codecPreferenceKey,
+    PlaybackPreferencesService.wifiOnlyOfflineDownloadsKey,
     'playback_preferences.wifi_default_quality',
     'playback_preferences.mobile_default_quality',
     'focubili_danmaku_preferences_v1',
@@ -148,11 +178,11 @@ class SettingsTransferService {
 
   /// 仅导出明确支持的设置，保留格式版本供将来升级兼容。
   Future<String> exportSettings() async {
-    await _writes;
+    await waitForPendingTransactions();
     final preferences = await preferencesLoader();
     final values = <String, Object>{};
     for (final key in _schema.keys) {
-      if (DeviceSettingsRuntimeAdapter.keys.contains(key)) continue;
+      if (DeviceSettingsRuntimeAdapter.allKeys.contains(key)) continue;
       final value = preferences.get(key);
       if (value != null) {
         _validateValue(key, value);
@@ -227,11 +257,18 @@ class SettingsTransferService {
               : entry.value,
       });
 
-  /// 串行化导入和重置，前一次失败不会阻止下一次恢复操作。
+  /// 将导入和重置与直接保存保留策略放进同一事务队列。
   Future<T> _enqueue<T>(Future<T> Function() operation) {
-    final result = _writes.then((_) => operation());
-    _writes = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return result;
+    _activeTransactions++;
+    return AppBehaviorPreferencesService.runRetentionPolicyTransaction(
+      () async {
+        try {
+          return await operation();
+        } finally {
+          _activeTransactions--;
+        }
+      },
+    );
   }
 
   /// 检查白名单、基础类型以及带 JSON 配置的结构，阻止损坏数据进入现有读取服务。
@@ -256,6 +293,17 @@ class SettingsTransferService {
       null => false,
     };
     if (!valid) throw const FormatException('设置类型或范围不正确');
+    if (key == FocusPreferencesService.pauseGraceMinutesKey &&
+        !FocusPreferencesService.pauseGraceOptions.contains(value)) {
+      throw const FormatException('暂停思考缓冲档位无效');
+    }
+    if (key ==
+            AppBehaviorPreferencesService.learningCompletedRetentionDaysKey &&
+        !AppBehaviorPreferencesService.isValidLearningCompletedRetentionDays(
+          value as int,
+        )) {
+      throw const FormatException('学习清单已完成保留天数无效');
+    }
     if (key == DeviceSettingsRuntimeAdapter.imageCapacityKey &&
         (value as int) >
             ImageResourceCache.capacities.reduce(math.max) * 1024 * 1024) {
@@ -265,9 +313,14 @@ class SettingsTransferService {
         !AppThemeModeService.isSupportedColorValue(value as int)) {
       throw const FormatException('主题颜色无效');
     }
-    if (key == 'windows_media_cache_capacity_bytes' &&
+    if ((key == 'windows_media_cache_capacity_bytes' ||
+            key == DeviceSettingsRuntimeAdapter.androidMediaCapacityKey) &&
         !supportedMediaCacheBytes.contains(value)) {
       throw const FormatException('视频缓存容量无效');
+    }
+    if (key == PlaybackPreferencesService.codecPreferenceKey &&
+        !PlaybackCodecPreference.values.any((item) => item.name == value)) {
+      throw const FormatException('视频编码偏好无效');
     }
     if (key == 'playback_preferences.line_preference' &&
         !PlaybackLinePreference.values.any((item) => item.name == value)) {
@@ -413,21 +466,27 @@ class SettingsTransferService {
     bool onlyMissing = false,
   }) async {
     final preferences = await preferencesLoader();
-    if (onlyMissing) await preferences.reload();
+    if (onlyMissing || AppBehaviorPreferencesService.isRetentionCacheDirty) {
+      await preferences.reload();
+      AppBehaviorPreferencesService.clearRetentionCacheDirty();
+    }
     final runtime = {
       for (final entry in values.entries)
-        if (DeviceSettingsRuntimeAdapter.keys.contains(entry.key))
+        if (DeviceSettingsRuntimeAdapter.allKeys.contains(entry.key))
           entry.key: entry.value,
     };
     final regular = {
       for (final entry in values.entries)
-        if (!DeviceSettingsRuntimeAdapter.keys.contains(entry.key))
+        if (!DeviceSettingsRuntimeAdapter.allKeys.contains(entry.key))
           entry.key: entry.value,
     };
     final old = <String, Object?>{};
     final oldRuntime = runtime.isEmpty
         ? <String, Object>{}
         : await runtimeAdapter.readSettings();
+    final writesRetentionPolicy = regular.containsKey(
+      AppBehaviorPreferencesService.learningCompletedRetentionDaysKey,
+    );
     try {
       for (final entry in regular.entries) {
         final previous = preferences.get(entry.key);
@@ -440,6 +499,9 @@ class SettingsTransferService {
         }
       }
       if (runtime.isNotEmpty) await runtimeAdapter.writeSettings(runtime);
+      if (writesRetentionPolicy) {
+        AppBehaviorPreferencesService.clearRetentionCacheDirty();
+      }
       // The ZIP flow asks for a restart. Live widget listeners for tags and
       // block rules can fetch more content; do not trigger them during restore.
       if (!onlyMissing) {
@@ -447,20 +509,22 @@ class SettingsTransferService {
           VideoTagPreferences.changes.value++;
         }
         if (old.containsKey(
-          AppBehaviorPreferencesService.noteMarkdownEnabledKey,
-        )) {
+              AppBehaviorPreferencesService.noteMarkdownEnabledKey,
+            ) ||
+            writesRetentionPolicy) {
           AppBehaviorPreferencesService.changes.value++;
         }
       }
       return old.length;
     } catch (_) {
-      var restored = true;
+      var preferencesRestored = true;
       if (onlyMissing) {
         try {
           // Do not undo a newer app edit while rolling back ZIP additions.
           // Reload first because a failed setter can leave a provisional value.
           await preferences.reload();
         } catch (_) {
+          AppBehaviorPreferencesService.markRetentionCacheDirty();
           throw StateError('保存与恢复未全部成功，请检查设置后重试');
         }
       }
@@ -471,22 +535,32 @@ class SettingsTransferService {
             continue;
           }
           if (!await _write(preferences, entry.key, entry.value)) {
-            restored = false;
+            preferencesRestored = false;
           }
         } catch (_) {
-          restored = false;
+          preferencesRestored = false;
         }
       }
+      var restored = preferencesRestored;
       if (runtime.isNotEmpty) {
         try {
           await runtimeAdapter.writeSettings({
-            for (final key in runtime.keys) key: oldRuntime[key],
+            for (final key in runtime.keys)
+              if (oldRuntime.containsKey(key)) key: oldRuntime[key],
           });
         } catch (_) {
           restored = false;
         }
       }
-      await preferences.reload();
+      try {
+        await preferences.reload();
+      } catch (_) {
+        AppBehaviorPreferencesService.markRetentionCacheDirty();
+        rethrow;
+      }
+      if (!preferencesRestored) {
+        AppBehaviorPreferencesService.markRetentionCacheDirty();
+      }
       throw StateError(restored ? '保存失败，已恢复原设置' : '保存与恢复未全部成功，请检查设置后重试');
     }
   }

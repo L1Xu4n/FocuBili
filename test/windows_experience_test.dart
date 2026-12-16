@@ -63,6 +63,58 @@ void main() {
     },
   );
 
+  // Verify that startup sends the Runner's readiness method without arguments.
+  test('window manager readiness uses the Runner channel method', () async {
+    const channel = MethodChannel('test/windows-experience');
+    const service = WindowsExperienceService(channel: channel);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await service.markWindowManagerReady();
+
+    expect(calls.single.method, 'markWindowManagerReady');
+    expect(calls.single.arguments, isNull);
+  });
+
+  // Verify the fullscreen method names and normalize false and null results.
+  test('native window fullscreen uses typed channel requests', () async {
+    const channel = MethodChannel('test/windows-experience');
+    const service = WindowsExperienceService(channel: channel);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    bool? result;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return result;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    for (final response in [true, false, null]) {
+      result = response;
+      calls.clear();
+      expect(await service.isWindowFullscreen(), response == true);
+      expect(await service.setWindowFullscreen(true), response == true);
+      expect(await service.setWindowFullscreen(false), response == true);
+      expect(calls.map((call) => call.method), [
+        'isWindowFullscreen',
+        'setWindowFullscreen',
+        'setWindowFullscreen',
+      ]);
+      expect(calls.map((call) => call.arguments), [
+        null,
+        {'enabled': true},
+        {'enabled': false},
+      ]);
+    }
+  });
+
   test(
     'external navigation waits for pause and never restores a disposed player',
     () async {

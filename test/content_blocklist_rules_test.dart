@@ -564,7 +564,7 @@ void main() {
 
       await tester.tap(addCreator);
       await tester.pumpAndSettle();
-      await _pickKind(tester, '完整昵称（精确）');
+      await _pickKind(tester, '完整昵称');
       await _enter(tester, '数学实验室');
       await tester.tap(_save);
       await tester.pumpAndSettle();
@@ -586,7 +586,7 @@ void main() {
 
       await tester.tap(addCreator);
       await tester.pumpAndSettle();
-      await _pickKind(tester, '昵称关键词（包含）');
+      await _pickKind(tester, '昵称关键词');
       await _enter(tester, '演示剪辑');
       await tester.tap(_save);
       await tester.pumpAndSettle();
@@ -603,7 +603,7 @@ void main() {
 
       await tester.tap(addVideo);
       await tester.pumpAndSettle();
-      await _pickKind(tester, '标题关键词（包含）');
+      await _pickKind(tester, '标题关键词');
       await _enter(tester, '直播预告');
       await tester.tap(_save);
       await tester.pumpAndSettle();
@@ -642,7 +642,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(add);
       await tester.pumpAndSettle();
-      await _pickKind(tester, '标题关键词（包含）');
+      await _pickKind(tester, '标题关键词');
       await _enter(tester, ' c++ ');
       tester.view.viewInsets = const FakeViewPadding(bottom: 175);
       await tester.pumpAndSettle();

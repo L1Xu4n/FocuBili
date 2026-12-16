@@ -12,6 +12,12 @@ internal data class PlaybackCandidateSelection(
  * 该策略不依赖 Android UI，可由 JVM 单元测试直接验证，并可供未来桌面播放器复用同一规则。
  */
 internal object PlaybackRecoveryPolicy {
+    const val MEDIA_MINIMUM_RETRY_COUNT = 3
+
+    /** 已拒绝、失效或移除的签名地址直接刷新播放数据，其他网络错误可先尝试备用线路。 */
+    fun shouldRefreshPlayurlImmediately(httpStatusCode: Int?): Boolean =
+        httpStatusCode == 403 || httpStatusCode == 404 || httpStatusCode == 410
+
     /** 返回所有视频与音频候选的组合数量；没有独立音轨时只轮换视频候选。 */
     fun candidateCount(videoCount: Int, audioCount: Int): Int {
         val safeVideoCount = videoCount.coerceAtLeast(1)
@@ -47,5 +53,47 @@ internal object PlaybackRecoveryPolicy {
             }
         }
         return PlaybackCandidateSelection(0, if (audioCount > 0) 0 else null)
+    }
+}
+
+
+/** Keeps the last usable video position only until its replacement audio becomes ready. */
+internal class AudioOnlyStartupRecovery {
+    data class Source(
+        val bvid: String,
+        val cid: Long,
+        val local: Boolean,
+        val sessionGeneration: Long,
+    )
+
+    data class RestoreVideo(
+        val positionMs: Long,
+        val shouldPlay: Boolean,
+        val resumeWhenForeground: Boolean,
+    )
+
+    private var pending: Pair<Source, Long>? = null
+    val isPending: Boolean get() = pending != null
+
+    fun begin(source: Source, positionMs: Long) {
+        pending = source to positionMs
+    }
+
+    fun clear(): Boolean {
+        val wasPending = pending != null
+        pending = null
+        return wasPending
+    }
+
+    /** Consume before reopening, so another failure cannot restart the same fallback. */
+    fun takeOnFailure(source: Source, playRequested: Boolean, hostPaused: Boolean): RestoreVideo? {
+        val previous = pending
+        clear()
+        if (previous == null || previous.first != source) return null
+        return RestoreVideo(
+            positionMs = previous.second,
+            shouldPlay = playRequested && !hostPaused,
+            resumeWhenForeground = playRequested && hostPaused,
+        )
     }
 }

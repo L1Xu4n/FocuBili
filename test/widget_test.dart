@@ -57,6 +57,7 @@ import 'package:focubili/services/learning_list_service.dart';
 import 'package:focubili/services/video_shot_service.dart';
 import 'package:focubili/services/image_resource_cache.dart';
 import 'package:focubili/services/video_note_service.dart';
+import 'package:focubili/services/windows_fullscreen_coordinator.dart';
 import 'package:focubili/services/bilibili_player_enhancement_service.dart';
 import 'package:focubili/models/player_overlay_data.dart';
 import 'package:focubili/platform/app_platform.dart';
@@ -410,6 +411,8 @@ class _FakePlaybackService
     VideoPart? part,
     int quality = 64,
     Duration? initialPosition,
+    PlaybackCodecPreference? codecPreference,
+    bool preferDataSaving = false,
   }) async {
     final VideoPart targetPart = part ?? video.initialPart;
     openVideoRequests += 1;
@@ -662,10 +665,11 @@ class _FakeDesktopPlaybackService extends _FakePlaybackService
   }
 }
 
-/// 为播放器互动组件提供可记录的关注、投币和收藏服务，不访问真实账号接口。
+/// 为播放器互动组件提供内存中的关注、投币、收藏和合集订阅服务。
 class _FakePlayerInteractionService extends BilibiliInteractionService {
   bool following = false;
   final Map<int, bool> followingByMid = <int, bool>{};
+  final Map<int, bool> collectionSubscribedBySeasonId = <int, bool>{};
   int coinCount = 0;
   int? lastCoinMultiply;
   String? createdFolderTitle;
@@ -710,6 +714,25 @@ class _FakePlayerInteractionService extends BilibiliInteractionService {
     followingByMid[mid] = following;
     this.following = following;
   }
+
+  /// 返回该合集在测试内存中的订阅状态，默认未订阅。
+  @override
+  Future<bool> loadCollectionSubscribedState(int seasonId) async {
+    return collectionSubscribedBySeasonId[seasonId] ?? false;
+  }
+
+  /// 按合集编号记录订阅或取消订阅操作。
+  @override
+  Future<void> setCollectionSubscribed({
+    required int seasonId,
+    required bool subscribe,
+  }) async {
+    collectionSubscribedBySeasonId[seasonId] = subscribe;
+  }
+
+  /// 允许测试账号写入，省去读取实际账号偏好。
+  @override
+  Future<void> ensureAccountWritable() async {}
 
   /// 记录用户在投币面板中选择的硬币数量。
   @override
@@ -835,6 +858,10 @@ class _FakeDeviceStatusService implements DeviceStatusService {
   /// 返回构造时传入的网络类型，不读取 Android 连接信息。
   @override
   Future<DeviceNetworkType> loadNetworkType() async => networkType;
+
+  @override
+  Future<DeviceNetworkStatus> loadNetworkStatus() async =>
+      DeviceNetworkStatus.fromLegacyType(networkType);
 }
 
 /// 为播放器组件测试提供固定字幕轨道和条目，不访问 Android 通道或真实字幕地址。
@@ -1470,6 +1497,37 @@ void main() {
     expect(find.text('打开 B 站网页登录'), findsOneWidget);
   });
 
+  testWidgets('Cookie 教程可放大截图并返回原表单', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LoginPage(
+          platformServices: PlatformServices.forPlatform(AppPlatform.windows),
+        ),
+      ),
+    );
+    expect(find.text('查看教程'), findsNothing);
+    await tester.tap(find.text('Cookie'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'test-input');
+    await tester.tap(find.text('查看教程'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cookie 登录教程'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('放大查看网络选项卡'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('网络选项卡'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('返回登录'), 300);
+    await tester.tap(find.text('返回登录'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'test-input',
+    );
+    expect(find.text('使用 Cookie 登录'), findsOneWidget);
+  });
+
   /// 验证 Windows 登录页保留扫码和 Cookie，并把不稳定的密码入口明确标记为待开发。
   testWidgets('Windows 登录页提供扫码密码和Cookie入口', (WidgetTester tester) async {
     await tester.pumpWidget(
@@ -1658,14 +1716,17 @@ void main() {
 
   /// 验证全屏观看收起控制栏会隐藏鼠标，而打开笔记编辑后仍保留鼠标。
   testWidgets('Windows 全屏控制层收起时隐藏鼠标', (WidgetTester tester) async {
-    const MethodChannel windowChannel = MethodChannel('window_manager');
+    addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
+    const MethodChannel experienceChannel = MethodChannel(
+      'com.focubili.app/windows_experience',
+    );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(windowChannel, (MethodCall call) async {
-          return call.method == 'isMaximized' ? false : null;
+        .setMockMethodCallHandler(experienceChannel, (MethodCall call) async {
+          return call.method == 'setWindowFullscreen' ? true : null;
         });
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(windowChannel, null);
+          .setMockMethodCallHandler(experienceChannel, null);
     });
     await tester.pumpWidget(
       MaterialApp(
@@ -1683,13 +1744,7 @@ void main() {
     );
     expect(mouseRegion.cursor, MouseCursor.defer);
 
-    tester
-        .widget<IconButton>(
-          find.byWidgetPredicate(
-            (Widget widget) => widget is IconButton && widget.tooltip == '进入全屏',
-          ),
-        )
-        .onPressed!();
+    await tester.tap(find.byTooltip('进入全屏'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('退出全屏'), findsOneWidget);
 
@@ -1737,33 +1792,14 @@ void main() {
     );
   });
 
-  /// 验证 Windows 最大化窗口先还原再进入播放器全屏，并在退出后恢复最大化布局。
-  testWidgets('Windows 最大化窗口可完全进入播放器全屏并恢复', (WidgetTester tester) async {
-    const MethodChannel windowChannel = MethodChannel('window_manager');
-    const experienceChannel = MethodChannel(
-      'com.focubili.app/windows_experience',
-    );
-    final protection = <bool>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(experienceChannel, (call) async {
-          protection.add((call.arguments as Map)['enabled'] as bool);
-          return true;
-        });
-    final List<MethodCall> windowCalls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(windowChannel, (MethodCall call) async {
-          windowCalls.add(call);
-          if (call.method == 'isMaximized') {
-            return true;
-          }
-          return null;
-        });
-    addTearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(experienceChannel, null);
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(windowChannel, null);
-    });
+  const windowChannel = MethodChannel('window_manager');
+  const experienceChannel = MethodChannel(
+    'com.focubili.app/windows_experience',
+  );
+
+  /// 挂载可测试的 Windows 视频表面，等待播放器控件就绪。
+  Future<void> mountWindowsFullscreenPlayer(WidgetTester tester) async {
+    addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
     await tester.pumpWidget(
       MaterialApp(
         home: PlayerPage(
@@ -1774,29 +1810,285 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  /// 验证 Windows 播放器只通过 Runner 进入和退出原生全屏。
+  testWidgets('Windows 播放器通过 Runner 进入和退出全屏', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final windowCalls = <MethodCall>[];
+    final experienceCalls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(windowChannel, (call) async {
+      windowCalls.add(call);
+      return null;
+    });
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      experienceCalls.add(call);
+      return true;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(windowChannel, null);
+      messenger.setMockMethodCallHandler(experienceChannel, null);
+    });
+    await mountWindowsFullscreenPlayer(tester);
 
     await tester.tap(find.byTooltip('进入全屏'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('退出全屏'));
     await tester.pumpAndSettle();
 
-    expect(windowCalls.map((MethodCall call) => call.method), <String>[
-      'isMaximized',
-      'unmaximize',
-      'setFullScreen',
-      'setFullScreen',
-      'maximize',
+    expect(find.byTooltip('进入全屏'), findsOneWidget);
+    expect(windowCalls, isEmpty);
+    expect(experienceCalls.map((call) => call.method), [
+      'setWindowFullscreen',
+      'setWindowFullscreen',
     ]);
-    expect(protection, [true, false]);
-    expect(
-      windowCalls
-          .where((MethodCall call) => call.method == 'setFullScreen')
-          .map((MethodCall call) => call.arguments),
-      <Object?>[
-        <String, Object?>{'isFullScreen': true},
-        <String, Object?>{'isFullScreen': false},
-      ],
+    expect(experienceCalls.map((call) => call.arguments), [
+      {'enabled': true},
+      {'enabled': false},
+    ]);
+  });
+
+  for (final throwsPlatformException in [false, true]) {
+    // Both native failure responses must leave the inline controls visible.
+    testWidgets('Windows 全屏失败时保持窗口布局（抛出异常=$throwsPlatformException）', (
+      tester,
+    ) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+        calls.add(call);
+        if (call.method == 'isWindowFullscreen') return false;
+        if (throwsPlatformException) {
+          throw PlatformException(code: 'fullscreen_failed');
+        }
+        return false;
+      });
+      addTearDown(() {
+        WindowsFullscreenCoordinator.instance.resetForTesting();
+        messenger.setMockMethodCallHandler(experienceChannel, null);
+      });
+      await mountWindowsFullscreenPlayer(tester);
+
+      await tester.tap(find.byTooltip('进入全屏'));
+      await tester.pumpAndSettle();
+
+      expect(calls.map((call) => call.method), [
+        'setWindowFullscreen',
+        'isWindowFullscreen',
+      ]);
+      expect(calls.first.arguments, {'enabled': true});
+      expect(find.byTooltip('进入全屏'), findsOneWidget);
+      expect(find.byTooltip('退出全屏'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  /// 验证进入全屏失败且原生回滚也未完成时，协调器自动补发退出恢复窗口。
+  testWidgets('Windows 全屏进入与回滚双重失败后自动触发恢复', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    var unrestoredSnapshot = false;
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'isWindowFullscreen') return unrestoredSnapshot;
+      final enabled = (call.arguments as Map)['enabled'] as bool;
+      if (enabled) {
+        unrestoredSnapshot = true;
+        return false;
+      }
+      unrestoredSnapshot = false;
+      return true;
+    });
+    addTearDown(() {
+      WindowsFullscreenCoordinator.instance.resetForTesting();
+      messenger.setMockMethodCallHandler(experienceChannel, null);
+    });
+    await mountWindowsFullscreenPlayer(tester);
+
+    await tester.tap(find.byTooltip('进入全屏'));
+    await tester.pumpAndSettle();
+
+    expect(unrestoredSnapshot, isFalse);
+    expect(find.byTooltip('进入全屏'), findsOneWidget);
+    expect(find.byTooltip('退出全屏'), findsNothing);
+    expect(calls.map((call) => call.method), [
+      'setWindowFullscreen',
+      'isWindowFullscreen',
+      'setWindowFullscreen',
+    ]);
+    expect(calls.map((call) => call.arguments), [
+      {'enabled': true},
+      null,
+      {'enabled': false},
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// 验证进入与回滚双重失败且自动恢复仍失败后，再次进入会强制重进原生全屏。
+  testWidgets('Windows 双重失败恢复未完成时再次进入会重新校验原生全屏', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    var failEntry = true;
+    var allowExit = false;
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'isWindowFullscreen') return true;
+      final enabled = (call.arguments as Map)['enabled'] as bool;
+      if (enabled) return !failEntry;
+      return allowExit;
+    });
+    addTearDown(() {
+      WindowsFullscreenCoordinator.instance.resetForTesting();
+      messenger.setMockMethodCallHandler(experienceChannel, null);
+    });
+    await mountWindowsFullscreenPlayer(tester);
+
+    await tester.tap(find.byTooltip('进入全屏'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('进入全屏'), findsOneWidget);
+
+    calls.clear();
+    failEntry = false;
+    await tester.tap(find.byTooltip('进入全屏'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('退出全屏'), findsOneWidget);
+    expect(calls.single.method, 'setWindowFullscreen');
+    expect(calls.single.arguments, {'enabled': true});
+
+    calls.clear();
+    allowExit = true;
+    await tester.tap(find.byTooltip('退出全屏'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('进入全屏'), findsOneWidget);
+    expect(calls.single.method, 'setWindowFullscreen');
+    expect(calls.single.arguments, {'enabled': false});
+  });
+
+  for (final throwsPlatformException in [false, true]) {
+    // Either native exit failure keeps the fullscreen exit control available.
+    testWidgets('Windows 退出全屏失败后可重试（抛出异常=$throwsPlatformException）', (
+      tester,
+    ) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+        calls.add(call);
+        if (calls.length != 2) return true;
+        if (throwsPlatformException) {
+          throw PlatformException(code: 'fullscreen_exit_failed');
+        }
+        return false;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(experienceChannel, null),
+      );
+      await mountWindowsFullscreenPlayer(tester);
+
+      await tester.tap(find.byTooltip('进入全屏'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('退出全屏'));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
+      expect(find.byTooltip('进入全屏'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byTooltip('退出全屏'));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('进入全屏'), findsOneWidget);
+      expect(find.byTooltip('退出全屏'), findsNothing);
+      expect(calls.map((call) => call.method), [
+        'setWindowFullscreen',
+        'setWindowFullscreen',
+        'setWindowFullscreen',
+      ]);
+      expect(calls.map((call) => call.arguments), [
+        {'enabled': true},
+        {'enabled': false},
+        {'enabled': false},
+      ]);
+    });
+  }
+
+  /// 验证播放器销毁后，迟到的原生进入成功会补发退出请求。
+  testWidgets('Windows 全屏请求完成前销毁播放器会恢复窗口', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final entered = Completer<bool>();
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      calls.add(call);
+      if ((call.arguments as Map)['enabled'] == true) return entered.future;
+      return true;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(experienceChannel, null),
     );
+    await mountWindowsFullscreenPlayer(tester);
+
+    await tester.tap(find.byTooltip('进入全屏'));
+    await tester.pump();
+    expect(calls.single.arguments, {'enabled': true});
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(calls, hasLength(1));
+    entered.complete(true);
+    await tester.pumpAndSettle();
+
+    expect(calls.map((call) => call.method), [
+      'setWindowFullscreen',
+      'setWindowFullscreen',
+    ]);
+    expect(calls.map((call) => call.arguments), [
+      {'enabled': true},
+      {'enabled': false},
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// 验证在途退出失败后，播放器销毁时排队的释放会重试。
+  testWidgets('Windows 退出全屏在途时销毁播放器会重试失败的退出', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final firstExit = Completer<bool>();
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(experienceChannel, (call) async {
+      expect(call.method, 'setWindowFullscreen');
+      calls.add(call);
+      return calls.length == 2 ? await firstExit.future : true;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(experienceChannel, null),
+    );
+    await mountWindowsFullscreenPlayer(tester);
+
+    await tester.tap(find.byTooltip('进入全屏'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('退出全屏'));
+    await tester.pump();
+    expect(calls.map((call) => call.arguments), [
+      {'enabled': true},
+      {'enabled': false},
+    ]);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(calls, hasLength(2));
+    firstExit.complete(false);
+    await tester.pumpAndSettle();
+
+    expect(calls.map((call) => call.arguments), [
+      {'enabled': true},
+      {'enabled': false},
+      {'enabled': false},
+    ]);
+    expect(tester.takeException(), isNull);
   });
 
   /// 验证历史位置尚未定位时只遮住画面，定位完成后立即恢复同一个桌面视频表面。
@@ -4545,13 +4837,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 650));
 
     expect(service._speed, 3);
-    expect(find.text('三倍速中>>'), findsOneWidget);
+    expect(find.text('无极倍速·3x'), findsOneWidget);
 
     await gesture.up();
     await tester.pump();
     expect(service._speed, 1);
     await tester.pumpAndSettle();
-    expect(find.text('三倍速中>>'), findsNothing);
+    expect(find.text('无极倍速·3x'), findsNothing);
   });
 
   /// 验证清单最后一项完播后由用户确认完成，不会再按视频分 P 自动连播。
@@ -7285,7 +7577,7 @@ void main() {
     await openPlayerTools(tester);
     await tapPlayerTool(tester, 'sleep-timer-menu-item');
     await tester.pumpAndSettle();
-    expect(find.text('剩余次数：1 次后暂停（含当前这一轮）'), findsOneWidget);
+    expect(find.text('剩余次数：1 次后暂停'), findsOneWidget);
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
 

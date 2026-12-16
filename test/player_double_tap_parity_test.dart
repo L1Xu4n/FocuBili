@@ -12,6 +12,7 @@ import 'package:focubili/platform/app_platform.dart';
 import 'package:focubili/services/native_playback_service.dart';
 import 'package:focubili/services/playback_preferences_service.dart';
 import 'package:focubili/services/playback_video_surface.dart';
+import 'package:focubili/services/windows_fullscreen_coordinator.dart';
 import 'player_action_feedback_test.dart'
     show GesturePlayback, fits, paintedRect;
 import 'player_ab_repeat_test.dart' show AbOverlay;
@@ -205,12 +206,14 @@ void main() {
         final previewArrows = paintedRect(tester, _triangles());
 
         final fullscreenRequests = <bool>[];
-        final protectionRequests = <bool>[];
+        final windowCalls = <MethodCall>[];
         if (platform.isDesktop) {
           const channel = MethodChannel('window_manager');
           final messenger =
               TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
           messenger.setMockMethodCallHandler(channel, (call) async {
+            windowCalls.add(call);
+            if (platform == AppPlatform.windows) return null;
             if (call.method == 'isMaximized') return false;
             if (call.method == 'setFullScreen') {
               fullscreenRequests.add(
@@ -221,19 +224,19 @@ void main() {
           });
           addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
           if (platform == AppPlatform.windows) {
-            const protection = MethodChannel(
+            addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
+            const experience = MethodChannel(
               'com.focubili.app/windows_experience',
             );
-            // Windows awaits cursor protection before requesting native exit.
-            messenger.setMockMethodCallHandler(protection, (call) async {
-              expect(call.method, 'setFullscreenProtection');
-              protectionRequests.add(
+            messenger.setMockMethodCallHandler(experience, (call) async {
+              expect(call.method, 'setWindowFullscreen');
+              fullscreenRequests.add(
                 (call.arguments as Map)['enabled'] as bool,
               );
               return true;
             });
             addTearDown(
-              () => messenger.setMockMethodCallHandler(protection, null),
+              () => messenger.setMockMethodCallHandler(experience, null),
             );
           }
         }
@@ -358,9 +361,6 @@ void main() {
             );
             final expectedRequests = fullscreen ? [true] : [true, false];
             expect(fullscreenRequests, expectedRequests);
-            if (platform == AppPlatform.windows) {
-              expect(protectionRequests, expectedRequests);
-            }
             expect(
               playback.offsets.map((offset) => offset.inSeconds),
               forward ? [5, 5, 5] : [-5, -5, -5],
@@ -374,6 +374,9 @@ void main() {
         }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
+        if (platform == AppPlatform.windows) {
+          expect(windowCalls, isEmpty);
+        }
       },
     );
   }
@@ -382,22 +385,29 @@ void main() {
     testWidgets(
       'desktop letterboxed seek stays centered on its first buffered frame at $size',
       (tester) async {
+        addTearDown(WindowsFullscreenCoordinator.instance.resetForTesting);
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         const window = MethodChannel('window_manager');
-        const protection = MethodChannel('com.focubili.app/windows_experience');
+        const experience = MethodChannel('com.focubili.app/windows_experience');
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-        messenger.setMockMethodCallHandler(
-          window,
-          (call) async => call.method == 'isMaximized' ? false : null,
-        );
-        messenger.setMockMethodCallHandler(protection, (_) async => true);
+        final windowCalls = <MethodCall>[];
+        final fullscreenRequests = <bool>[];
+        messenger.setMockMethodCallHandler(window, (call) async {
+          windowCalls.add(call);
+          return null;
+        });
+        messenger.setMockMethodCallHandler(experience, (call) async {
+          expect(call.method, 'setWindowFullscreen');
+          fullscreenRequests.add((call.arguments as Map)['enabled'] as bool);
+          return true;
+        });
         addTearDown(() {
           messenger.setMockMethodCallHandler(window, null);
-          messenger.setMockMethodCallHandler(protection, null);
+          messenger.setMockMethodCallHandler(experience, null);
         });
         final playback = _BufferedSeekPlayback();
         await _mount(
@@ -478,6 +488,8 @@ void main() {
         ]);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
+        expect(windowCalls, isEmpty);
+        expect(fullscreenRequests, [true, false]);
       },
     );
   }

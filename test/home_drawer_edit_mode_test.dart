@@ -134,9 +134,9 @@ Finder _railAction(Finder child) => find.ancestor(
   matching: find.byWidgetPredicate((widget) => widget is InkResponse),
 );
 
-Finder _subscriptionRailAction() => _railAction(
-  find.byKey(const Key('workspace-navigation-open-subscription')),
-);
+/// 定位带有订阅标签、徽标及点击行为的侧栏按钮本身。
+Finder _subscriptionRailAction() =>
+    find.byKey(const Key('workspace-navigation-open-subscription'));
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   if (finder.evaluate().isEmpty) {
@@ -468,7 +468,7 @@ void main() {
   }
 
   for (final size in [const Size(1440, 900), const Size(900, 600)]) {
-    testWidgets('桌面打开与收起保持左右分栏、卡片状态和搜索交互 $size', (tester) async {
+    testWidgets('桌面底部抽屉开合保留卡片状态和搜索交互 $size', (tester) async {
       SharedPreferences.setMockInitialValues({
         SubscriptionOnboardingService.choiceKey: 'declined',
       });
@@ -487,37 +487,29 @@ void main() {
       final goal = find.byKey(const Key('focus-goal-field'));
       final customize = find.widgetWithText(TextButton, '自定义');
       final width = size.width;
-      final height = size.height;
-      void checkCenter(double right) {
-        final centerX = (tester.getTopRight(rail).dx + 1 + right) / 2;
+      // 抽屉开合只改变竖直空间分配。
+      void checkCenter() {
+        final centerX = (tester.getTopRight(rail).dx + 1 + width) / 2;
         expect(tester.getCenter(title).dx, closeTo(centerX, 1));
         expect(tester.getCenter(search).dx, closeTo(centerX, 1));
-        expect(
-          (tester.getTopLeft(title).dy + tester.getBottomLeft(search).dy) / 2,
-          closeTo(height / 2, 1),
-        );
       }
 
-      checkCenter(width);
-      expect(tester.getTopRight(open).dx, closeTo(width - 16, 1));
-      expect(tester.getTopRight(open).dy, closeTo(12, 1));
+      checkCenter();
+      expect(
+        tester.getCenter(open).dx,
+        closeTo(tester.getCenter(search).dx, 1),
+      );
+      expect(
+        tester.getRect(open).top,
+        greaterThan(tester.getRect(search).bottom),
+      );
       expect(dock, findsNothing);
       await _tap(tester, open);
       expect(open, findsNothing);
-      final seam = tester.getTopLeft(dock).dx;
-      expect(find.text('学习抽屉'), findsNothing);
-      expect(
-        (tester.widget<Container>(dock).decoration as BoxDecoration).color,
-        isNull,
-      );
-      final firstCard = find.byKey(const Key('continue-learning-empty'));
-      expect(
-        tester.getTopLeft(firstCard).dy - tester.getTopLeft(dock).dy,
-        lessThan(24),
-      );
-      checkCenter(seam);
-      expect(tester.getCenter(collapse).dy, closeTo(height / 2, 1));
-      expect(tester.getTopRight(collapse).dx, closeTo(seam, 1));
+      expect(find.text('学习抽屉'), findsOneWidget);
+      expect(tester.getRect(search).bottom, lessThan(tester.getRect(dock).top));
+      expect(tester.getRect(dock).contains(tester.getCenter(collapse)), isTrue);
+      checkCenter();
       expect(customize, findsOneWidget);
       final cards = find.descendant(of: dock, matching: find.byType(Card));
       for (final card in cards.evaluate()) {
@@ -530,7 +522,7 @@ void main() {
       await tester.enterText(goal, '连续性测试');
       await _tap(tester, collapse);
       expect(dock, findsNothing);
-      checkCenter(width);
+      checkCenter();
       await _tap(tester, open);
       expect(tester.widget<TextField>(goal).controller!.text, '连续性测试');
       await _tap(tester, search);
@@ -589,10 +581,11 @@ void main() {
       final closedCenter = tester.getCenter(search);
       await _tap(tester, open);
       final openCenter = tester.getCenter(search);
-      expect(openCenter.dx, lessThan(closedCenter.dx));
+      expect(openCenter.dx, closeTo(closedCenter.dx, 1));
+      expect(openCenter.dy, lessThan(closedCenter.dy));
       expect(
-        tester.getTopRight(search).dx,
-        lessThan(tester.getTopLeft(dock).dx),
+        tester.getBottomLeft(search).dy,
+        lessThan(tester.getTopLeft(dock).dy),
       );
       expect(tester.getSize(collapse).width, greaterThanOrEqualTo(48));
       expect(search.hitTestable(), findsOneWidget);
@@ -625,13 +618,13 @@ void main() {
       await _settle(tester);
       await _tap(tester, search);
       expect(find.byKey(const Key('search-workspace-layout')), findsOneWidget);
-      expect(subscription, findsNothing);
-      expect(about, findsNothing);
+      expect(subscription, findsOneWidget);
+      expect(about, findsOneWidget);
       await _tap(tester, find.descendant(of: rail, matching: find.text('首页')));
       expect(dock, findsOneWidget);
 
       // A landscape split below the threshold keeps phone gestures; width
-      // alone cannot force the right dock when rotating back to portrait.
+      // alone cannot force the bottom dock when rotating back to portrait.
       tester.view.physicalSize = const Size(899, 640);
       await _settle(tester);
       expect(rail, findsNothing);
@@ -766,7 +759,7 @@ void main() {
     });
   }
 
-  testWidgets('桌面订阅按钮在右栏开合时只由订阅开关控制', (tester) async {
+  testWidgets('桌面订阅常驻，开关只控制徽标和订阅内容', (tester) async {
     final snapshot = jsonDecode(feedFixture(count: 3, sourceCount: 1)) as Map
       ..['enabled'] = false;
     SharedPreferences.setMockInitialValues({
@@ -786,31 +779,35 @@ void main() {
     final rail = find.byKey(const Key('workspace-navigation-rail'));
     final open = find.byKey(const Key('desktop-dock-open'));
     final close = find.byKey(const Key('desktop-dock-collapse'));
+    // 无论抽屉是否展开，始终可找到订阅按钮。
     void check(bool enabled) {
-      expect(shortcut, enabled ? findsOneWidget : findsNothing);
+      expect(shortcut, findsOneWidget);
       expect(find.byKey(const Key('home-subscription-button')), findsNothing);
-      if (enabled) {
-        expect(find.descendant(of: rail, matching: shortcut), findsOneWidget);
-        expect(
-          find.descendant(of: shortcut, matching: find.byIcon(Icons.rss_feed)),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: shortcut, matching: find.text('3')),
-          findsOneWidget,
-        );
-        expect(
-          tester.getCenter(shortcut).dy,
-          greaterThan(
-            tester
-                .getCenter(find.descendant(of: rail, matching: find.text('我的')))
-                .dy,
-          ),
-        );
-      }
+      expect(find.descendant(of: rail, matching: shortcut), findsOneWidget);
+      expect(
+        find.descendant(of: shortcut, matching: find.byIcon(Icons.rss_feed)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: shortcut, matching: find.text('3')),
+        enabled ? findsOneWidget : findsNothing,
+      );
+      expect(
+        tester.getCenter(shortcut).dy,
+        lessThan(
+          tester
+              .getCenter(find.descendant(of: rail, matching: find.text('我的')))
+              .dy,
+        ),
+      );
     }
 
     check(false);
+    await _tap(tester, shortcut);
+    expect(find.byType(SubscriptionUpdatesPage), findsOneWidget);
+    expect(subscriptions.enabled, isFalse);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await _settle(tester);
     await subscriptions.setEnabled(true);
     await _settle(tester);
     check(true);
@@ -831,7 +828,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('桌面隐藏最后一张卡后关闭右栏，恢复只进入编辑不重置顺序', (tester) async {
+  testWidgets('桌面隐藏最后一张卡后关闭底部抽屉，恢复可继续编辑', (tester) async {
     await _mount(
       tester,
       size: const Size(1366, 768),
@@ -933,7 +930,8 @@ void main() {
         lessThan(tester.getTopLeft(profile).dy),
       );
       if (c.allHidden) {
-        expect(subscription, findsNothing);
+        expect(subscription, findsOneWidget);
+        expect(unread, findsNothing);
         await subscriptions.setEnabled(true);
         await _settle(tester);
       }
@@ -953,25 +951,14 @@ void main() {
         tester.getCenter(subscriptionIcon).dx,
         closeTo(tester.getCenter(profileIcon).dx, 1),
       );
-      if (c.size.width > 900) {
-        expect(
-          tester.getTopLeft(subscriptionLabel).dx,
-          closeTo(tester.getTopLeft(profile).dx, 1),
-        );
-        expect(
-          tester.getCenter(subscriptionLabel).dy,
-          closeTo(tester.getCenter(subscriptionIcon).dy, 1),
-        );
-      } else {
-        expect(
-          tester.getCenter(subscriptionLabel).dx,
-          closeTo(tester.getCenter(subscriptionIcon).dx, 1),
-        );
-        expect(
-          tester.getTopLeft(subscriptionLabel).dy,
-          greaterThan(tester.getBottomLeft(subscriptionIcon).dy),
-        );
-      }
+      expect(
+        tester.getCenter(subscriptionLabel).dx,
+        closeTo(tester.getCenter(subscriptionIcon).dx, 1),
+      );
+      expect(
+        tester.getTopLeft(subscriptionLabel).dy,
+        greaterThan(tester.getBottomLeft(subscriptionIcon).dy),
+      );
       expect(
         tester.widget<Badge>(unread).label,
         isA<Text>().having((text) => text.data, 'data', '2'),
@@ -982,15 +969,18 @@ void main() {
         findsNothing,
       );
       expect(
-        find.descendant(of: welcome, matching: find.byType(Icon)),
-        findsNothing,
+        find.descendant(
+          of: search,
+          matching: find.byIcon(Icons.search_rounded),
+        ),
+        findsOneWidget,
       );
-      expect(tester.widget<FilledButton>(search).child, isA<Text>());
+      expect(tester.widget<FilledButton>(search).child, isA<Row>());
       expect(tester.widget<TextButton>(restore).child, isA<Text>());
       expect(find.text('启用抽屉'), findsOneWidget);
       expect(
-        tester.getTopLeft(subscription).dy,
-        greaterThan(tester.getBottomLeft(profile).dy),
+        tester.getTopLeft(profile).dy,
+        greaterThan(tester.getBottomLeft(subscription).dy),
       );
       final center = tester.getCenter(welcome);
       expect(tester.getCenter(title).dx, closeTo(center.dx, 1));
@@ -1050,20 +1040,26 @@ void main() {
       expect(subscription.hitTestable(), findsOneWidget);
       expect(about, findsOneWidget);
 
-      await _tap(tester, profile);
       final profilePage = find.byKey(const Key('profile-workspace-layout'));
+      // 搜索页仍在前台，直到明确选择「我的」。
+      expect(profilePage, findsNothing);
+      await _tap(tester, profile);
       expect(profilePage, findsOneWidget);
       expect(subscription.hitTestable(), findsOneWidget);
       await _tap(tester, subscription);
       expect(find.byType(SubscriptionUpdatesPage), findsOneWidget);
+      expect(profilePage, findsNothing);
       expect(await tester.binding.handlePopRoute(), isTrue);
       await _settle(tester);
-      expect(profilePage, findsOneWidget);
+      // 侧栏订阅是一级页面，系统返回回到首页。
+      expect(welcome, findsOneWidget);
+      expect(profilePage, findsNothing);
       expect(subscription.hitTestable(), findsOneWidget);
 
       await subscriptions.setEnabled(false);
       await _settle(tester);
-      expect(subscription, findsNothing);
+      expect(subscription, findsOneWidget);
+      expect(unread, findsNothing);
       await subscriptions.setEnabled(true);
       await _settle(tester);
       expect(subscription.hitTestable(), findsOneWidget);

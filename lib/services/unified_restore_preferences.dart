@@ -362,6 +362,7 @@ class _PreferenceParser {
     row[key] = uri.toString();
   }
 
+  /// 验证清单、完成时间和分 P 元数据，兼容缺少可选字段的旧备份。
   _LearningData learning(Object? value, {bool legacy = false}) {
     final decoded = _decode(value);
     final List<dynamic> rows;
@@ -402,8 +403,10 @@ class _PreferenceParser {
         'status',
         'addedAt',
         'updatedAt',
+        'completedAt',
         'sortOrder',
         'folderId',
+        'plannedDayKey',
       });
       if (!_videoId(row['bvid'])) _invalid();
       _int(row['partCid'], min: 1);
@@ -429,6 +432,12 @@ class _PreferenceParser {
           !ids.contains(_stableId(row['folderId']))) {
         _invalid();
       }
+      if (incoming &&
+          row['plannedDayKey'] != null &&
+          !LearningListEntry.isValidPlannedDayKey(row['plannedDayKey'])) {
+        _invalid();
+      }
+      if (row.containsKey('completedAt')) _date(row['completedAt']);
       _image(row, 'thumbnailUrl');
       if (LearningListEntry.tryParse(row) == null) _invalid();
       entries.add(row);
@@ -698,6 +707,7 @@ class _PreferenceMerge {
     return result;
   }
 
+  /// 合并学习清单，保留本机条目并仅对未完成任务执行容量限制。
   void learning(_LearningData incoming) {
     const key = UnifiedRestorePreferences._learning;
     const legacyKey = UnifiedRestorePreferences._legacyLearning;
@@ -724,6 +734,9 @@ class _PreferenceMerge {
     final folderIds = {for (final folder in folders) folder['id']};
     final entries = [...current.entries];
     final entryIds = entries.map(_learningId).toSet();
+    var activeCount = LearningListService.activeEntryCount(
+      entries.map((row) => LearningListEntry.tryParse(row)!),
+    );
     var nextRank = -1;
     for (final entry in entries) {
       final rank = entry['sortOrder'] as int? ?? 0;
@@ -731,18 +744,21 @@ class _PreferenceMerge {
     }
     final ordered = incoming.entries.toList()..sort(_compareLearning);
     for (final row in ordered) {
+      final isActive = row['status'] != LearningListStatus.completed.name;
       if (!entryIds.add(_learningId(row))) {
         skip(1);
       } else if (row['folderId'] != null &&
           !folderIds.contains(row['folderId'])) {
         skip(1, '无法保留所属学科分组的任务未恢复。');
-      } else if (entries.length >= LearningListService.maximumEntries ||
+      } else if ((isActive &&
+              activeCount >= LearningListService.maximumEntries) ||
           nextRank >= UnifiedRestorePreferences._progressLimit) {
         skip(1, '学习清单容量或排序已达上限，未挤掉任何本机任务。');
       } else {
         entries.add(
           current.entries.isEmpty ? row : {...row, 'sortOrder': ++nextRank},
         );
+        if (isActive) activeCount++;
         added++;
       }
     }

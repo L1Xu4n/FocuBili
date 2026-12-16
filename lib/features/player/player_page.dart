@@ -16,16 +16,21 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox, ScrollCacheExtent;
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:window_manager/window_manager.dart';
 import 'widgets/player_tap_gesture.dart';
 import 'widgets/player_video_tags.dart';
 
 import '../../core/widgets/drag_checkbox_options.dart';
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/settings_icon_slot.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../core/layout/adaptive_layout.dart';
 import '../../core/layout/app_scroll_behavior.dart';
 import '../../core/layout/device_orientation_policy.dart';
 import '../../core/widgets/drag_selection_region.dart';
 import '../../features/common/watch_history_badge.dart';
+import '../common/video_batch_actions.dart';
 import '../../features/focus/focus_timer_controller.dart';
 import '../../features/focus/focus_timer_scope.dart';
 import '../../features/focus/player_focus_sheet.dart';
@@ -37,6 +42,7 @@ import '../../features/search/content_block_actions.dart';
 import '../../models/video_note.dart';
 import '../../platform/app_platform.dart';
 import '../../models/video_preview.dart';
+import '../../models/public_profile.dart';
 import '../../models/offline_download_task.dart';
 import '../../models/offline_video_download.dart';
 import '../../models/app_favorite.dart';
@@ -56,6 +62,7 @@ import '../../services/player_overlay_service_factory.dart';
 import '../../services/problem_diagnostics_service.dart';
 import '../../services/bilibili_public_content_service.dart';
 import '../../services/bilibili_interaction_service.dart';
+import '../../services/bilibili_image_url_policy.dart';
 import '../../services/bilibili_service.dart';
 import '../../services/watch_history_service.dart';
 import '../../services/learning_list_service.dart';
@@ -81,6 +88,7 @@ import '../../models/focus_session.dart';
 import '../../models/playback_preferences.dart';
 import '../../services/danmaku_preferences_service.dart';
 import '../../services/playback_preferences_service.dart';
+import '../../services/visual_preferences_service.dart';
 import '../../services/bilibili_player_enhancement_service.dart';
 import 'enhancements/interactive_video_overlay.dart';
 import 'enhancements/playback_completion_overlay.dart';
@@ -232,6 +240,8 @@ class _PlayerPageState extends State<PlayerPage>
   late final WatchHistoryService _watchHistoryService;
   @override
   late final LearningListService _learningListService;
+  final _collectionLearningMembership = ValueNotifier<Set<String>>({});
+  bool _collectionLearningAddBusy = false;
   @override
   late final DeviceStatusService _deviceStatusService;
   @override
@@ -247,21 +257,80 @@ class _PlayerPageState extends State<PlayerPage>
   late final VideoNoteService _videoNoteService;
   @override
   late final ProblemDiagnosticsService _problemDiagnosticsService;
-  late VideoPreview _displayedVideo;
+  VideoPreview? _displayedVideo;
+  int _collectionSessionGeneration = 0;
   final _tagSession = PlayerTagSession();
+
+  /// 用稳定身份识别同一合集，两个空来源也视为相同。
+  bool _sameCollection(VideoCollection? first, VideoCollection? second) =>
+      first?.id == second?.id &&
+      first?.ownerMid == second?.ownerMid &&
+      first?.title == second?.title;
+
+  /// 读取由初始化或切播流程绑定的视频。
   @override
-  VideoPreview get _activeVideo => _displayedVideo;
+  VideoPreview get _activeVideo => _displayedVideo!;
+
+  /// 切离合集时使旧保存入口失效，播放源确认前暂停标签联网。
   @override
   set _activeVideo(VideoPreview video) {
+    if (!_sameCollection(_displayedVideo?.collection, video.collection)) {
+      _collectionSessionGeneration += 1;
+    }
     _displayedVideo = video;
-    _tagSession.bind(video);
+    _tagSession.bind(video, online: false);
   }
+
+  /// 将实际播放源的在线状态同步给详情标签会话。
+  @override
+  void _setOnlineVideoTags(bool online) => _tagSession.setOnline(online);
 
   @override
   late VideoPart _currentPart;
   BilibiliInteractionState _interactionState = const BilibiliInteractionState();
-  bool _interactionLoading = false;
-  String? _interactionAction;
+  bool _readingInteractionState = false;
+  bool _interactionNeedsOnlineRefresh = false;
+
+  /// 供详情与作者卡锁定互动，新稿件和离线清空的状态需先完整读取。
+  bool get _interactionLoading =>
+      _playingOffline ||
+      _interactionNeedsOnlineRefresh ||
+      _readingInteractionState;
+
+  /// 判断当前分 P 是否已打开在线源，可以读取该稿件的互动状态。
+  bool get _hasCurrentOnlineMetadata =>
+      !_playingOffline &&
+      _onlineMetadataPart ==
+          (_activeVideo.bvid, _activeVideo.aid, _currentPart.cid);
+
+  /// 当前分 P 已打开在线源、互动仍被锁定且没有在途读取时才可重试。
+  bool get _canRetryVideoInteractionState =>
+      _hasCurrentOnlineMetadata &&
+      _interactionNeedsOnlineRefresh &&
+      !_readingInteractionState;
+
+  /// 重新核对入口条件，防止连续点击或旧回调重复发起读取。
+  void _retryVideoInteractionState() {
+    if (mounted && _canRetryVideoInteractionState) {
+      _startVideoInteractionStateLoad();
+    }
+  }
+
+  int _interactionLoadRevision = 0;
+  final Map<int, String> _videoInteractionActions = <int, String>{};
+
+  /// 只显示当前稿件的写操作，其余稿件的锁由各自请求释放。
+  String? get _interactionAction => _videoInteractionActions[_activeVideo.aid];
+  final _collectionSubscription = ValueNotifier<_CollectionSubscription>((
+    seasonId: null,
+    subscribed: false,
+    known: false,
+    loading: false,
+    busy: false,
+    notice: null,
+  ));
+  int _collectionSubscriptionGeneration = 0;
+
   final Map<int, bool> _authorFollowingStates = <int, bool>{};
   final Set<int> _authorFollowActions = <int>{};
   int _likeCountDelta = 0;
@@ -287,26 +356,45 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   bool get _playerToolsOpen => _playerToolsSession != null;
 
-  /// 清理上一支视频的互动状态，并开始读取新视频对应的账号状态。
+  /// 清理上一支视频的互动和本机操作状态。
   @override
   void _resetVideoInteractionState() {
-    _interactionState = const BilibiliInteractionState();
-    _interactionAction = null;
-    _authorFollowingStates.clear();
-    _authorFollowActions.clear();
-    _likeCountDelta = 0;
-    _coinCountDelta = 0;
-    _favoriteCountDelta = 0;
+    _resetOnlineInteractionState();
     _currentVideoDownloaded = false;
     _appFavoriteFolderIds = const <String>{};
   }
 
-  /// 在视频切换完成后异步读取当前视频的互动状态，避开 setState 回调中的异步副作用。
+  /// 清除读取状态，同稿切分 P 时保留已知互动，写操作自行释放各目标的锁。
+  @override
+  void _resetOnlineInteractionState({bool keepVideoState = false}) {
+    _readingInteractionState = false;
+    if (keepVideoState) return;
+    _interactionNeedsOnlineRefresh =
+        !_activeVideo.isCourse && _activeVideo.aid > 0;
+    _interactionState = const BilibiliInteractionState();
+    _authorFollowingStates.clear();
+    _likeCountDelta = 0;
+    _coinCountDelta = 0;
+    _favoriteCountDelta = 0;
+  }
+
+  /// 仅在线播放源打开后读取 B 站互动状态。
   @override
   void _startVideoInteractionStateLoad() {
     unawaited(_loadVideoInteractionState());
+  }
+
+  /// 在线和本地播放都提供本机下载与收藏入口。
+  @override
+  void _loadLocalVideoActions() {
+    unawaited(_loadCollectionSubscription());
     unawaited(_loadOfflineState());
     unawaited(_loadAppFavoriteState());
+  }
+
+  /// 账号变化后立即清除旧账号的显示，再读取当前合集。
+  void _refreshCollectionSubscriptionForAccount() {
+    unawaited(_loadCollectionSubscription(reset: true));
   }
 
   /// 为播放器各个视图扩展提供统一的状态更新入口，避免扩展直接访问 State 的保护成员。
@@ -446,6 +534,7 @@ class _PlayerPageState extends State<PlayerPage>
     CacheLifecycle.subtitles.addListener(_invalidateSubtitleSession);
     _activeVideo = widget.video;
     _currentPart = _activeVideo.initialPart;
+    _resetOnlineInteractionState();
     _notePartCid = _currentPart.cid;
     _playbackService = widget.playbackService ?? createDefaultPlaybackService();
     _watchHistoryService = widget.watchHistoryService ?? WatchHistoryService();
@@ -480,6 +569,9 @@ class _PlayerPageState extends State<PlayerPage>
     _downloadQueue = widget.downloadQueue ?? OfflineDownloadQueue.instance;
     OfflineVideoService.revision.addListener(_refreshOfflinePartState);
     CacheLifecycle.account.addListener(_refreshOfflinePartState);
+    CacheLifecycle.account.addListener(
+      _refreshCollectionSubscriptionForAccount,
+    );
     _downloadCompletionSubscription = _downloadQueue.completions.listen((_) {
       if (mounted) unawaited(_loadOfflineState());
     });
@@ -489,17 +581,19 @@ class _PlayerPageState extends State<PlayerPage>
     )..attach();
     _appFavoritesService = widget.appFavoritesService ?? AppFavoritesService();
     _playerEnhancementController = PlayerEnhancementController(
-      service:
-          widget.playerEnhancementService ??
-          (widget.playbackService == null
-              ? BilibiliPublicPlayerEnhancementService()
-              : const EmptyPlayerEnhancementService()),
+      service: _PlayerSourceEnhancementService(
+        widget.playerEnhancementService ??
+            (widget.playbackService == null
+                ? BilibiliPublicPlayerEnhancementService()
+                : const EmptyPlayerEnhancementService()),
+      ),
     )..addListener(_handlePlayerEnhancementChanged);
     _initializePlaylist();
     _startPlayerPlaybackSession(widget.initialPosition);
     unawaited(_loadWatchHistoryBadges());
     unawaited(_loadCurrentLearningListEntry());
-    _startVideoInteractionStateLoad();
+    _loadLocalVideoActions();
+    unawaited(_loadCollectionLearningMembership());
     unawaited(_loadDanmakuPreferences());
     if (widget.playbackService == null) {
       unawaited(_allowPlayerOrientations());
@@ -584,6 +678,11 @@ class _PlayerPageState extends State<PlayerPage>
     CacheLifecycle.subtitles.removeListener(_invalidateSubtitleSession);
     OfflineVideoService.revision.removeListener(_refreshOfflinePartState);
     CacheLifecycle.account.removeListener(_refreshOfflinePartState);
+    CacheLifecycle.account.removeListener(
+      _refreshCollectionSubscriptionForAccount,
+    );
+    _collectionSubscription.dispose();
+    _collectionLearningMembership.dispose();
     unawaited(_downloadCompletionSubscription?.cancel());
     _routeSession.detach();
     WidgetsBinding.instance.removeObserver(this);
@@ -607,9 +706,50 @@ class _PlayerPageState extends State<PlayerPage>
     super.dispose();
   }
 
+  /// 构建播放器，并拦住处于互动锁定状态的关注按钮点击。
   @override
   Widget build(BuildContext context) {
     _refreshPlayerTools();
-    return _buildPlayerPage(context);
+    final buttonStyle = TextButtonTheme.of(context).style;
+    return TextButtonTheme(
+      data: TextButtonThemeData(
+        style: _interactionLoading
+            ? (buttonStyle ?? const ButtonStyle()).copyWith(
+                backgroundBuilder: _guardDisabledFollowTap,
+              )
+            : buttonStyle,
+      ),
+      child: _buildPlayerPage(context),
+    );
   }
+}
+
+/// 用空视频身份清除控制器状态，同时复用其已有的在途请求失效机制。
+class _PlayerSourceEnhancementService
+    implements BilibiliPlayerEnhancementService {
+  /// 保存当前页面选用的真实或测试增强服务。
+  const _PlayerSourceEnhancementService(this.delegate);
+
+  final BilibiliPlayerEnhancementService delegate;
+
+  /// 清除状态用的空身份直接返回空章节和剧情。
+  @override
+  Future<PlayerEnhancementMetadata> loadMetadata({
+    required String bvid,
+    required int cid,
+  }) => bvid.isEmpty
+      ? Future.value(const PlayerEnhancementMetadata())
+      : delegate.loadMetadata(bvid: bvid, cid: cid);
+
+  /// 请求播放器已选定的剧情节点。
+  @override
+  Future<InteractiveVideoNode> loadInteractiveNode({
+    required String bvid,
+    required int graphVersion,
+    int? edgeId,
+  }) => delegate.loadInteractiveNode(
+    bvid: bvid,
+    graphVersion: graphVersion,
+    edgeId: edgeId,
+  );
 }

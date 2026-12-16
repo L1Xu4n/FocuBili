@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:focubili/models/player_overlay_data.dart';
+import 'package:focubili/models/learning_list_entry.dart';
 import 'package:focubili/models/video_note.dart';
 import 'package:focubili/services/app_behavior_preferences_service.dart';
 import 'package:focubili/services/cached_player_overlay_service.dart';
@@ -42,12 +43,39 @@ void main() {
   test(
     'all sections retain data while credentials and unknown preferences stay out',
     () async {
+      const retentionKey =
+          AppBehaviorPreferencesService.learningCompletedRetentionDaysKey;
+      const learningKey = 'focubili_learning_list_v2';
+      final completedAt = DateTime.utc(2025, 1, 1);
+      final completed = LearningListEntry(
+        bvid: 'BV1GJ411x7h7',
+        title: '旧已完成任务',
+        ownerName: '测试作者',
+        thumbnailUrl: '',
+        partCid: 100,
+        partPageNumber: 1,
+        partTitle: '第一节',
+        position: Duration.zero,
+        duration: const Duration(minutes: 2),
+        status: LearningListStatus.completed,
+        addedAt: completedAt,
+        updatedAt: completedAt,
+        completedAt: completedAt,
+        folderId: 'math',
+      );
+      final raw = jsonEncode({
+        'schemaVersion': 3,
+        'folders': [
+          {'id': 'math', 'name': '数学'},
+        ],
+        'entries': [completed.toJson()],
+      });
       SharedPreferences.setMockInitialValues({
         'appearance.theme_mode': 'dark',
         AppBehaviorPreferencesService.noteMarkdownEnabledKey: true,
+        retentionKey: 3,
         'content.blocklist_v1': '{"version":1,"videos":{}}',
-        'focubili_learning_list_v2':
-            '{"schemaVersion":3,"folders":[{"id":"math"}],"entries":[]}',
+        learningKey: raw,
         'focubili_focus_history': '[{"id":"old-focus-record"}]',
         'app_favorites.folders_v1': '[{"id":"favorite-1"}]',
         'app_favorites.items_v1.favorite-1': '[{"bvid":"BV1GJ411x7h7"}]',
@@ -91,6 +119,15 @@ void main() {
         ),
       );
       final learning = _document(archive, 'learning.json')['values'] as Map;
+      expect(
+        _document(archive, 'settings.json')['values'],
+        containsPair(retentionKey, 3),
+      );
+      expect(learning[learningKey], raw);
+      expect(
+        (await SharedPreferences.getInstance()).getString(learningKey),
+        raw,
+      );
       expect(
         jsonDecode(learning['focubili_learning_list_v2'] as String)['folders'],
         isNotEmpty,

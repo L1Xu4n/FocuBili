@@ -4,8 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show FloatingHeaderSnapConfiguration;
 import 'package:focubili/features/common/app_network_image.dart';
 
+import '../../core/theme/v7_palette.dart';
 import '../../core/widgets/drag_selection_region.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/subscription.dart';
+import '../../platform/app_platform.dart';
+import '../../platform/platform_capabilities.dart';
+import '../../services/bilibili_image_url_policy.dart';
 import '../../services/image_resource_cache.dart';
 import '../../models/public_profile.dart';
 import '../../services/subscription_service.dart';
@@ -24,6 +29,7 @@ import 'subscription_timeline_tile.dart';
 import 'subscription_history_page.dart';
 
 class SubscriptionUpdatesPage extends StatefulWidget {
+  /// 创建订阅更新页，并将可选的测试平台传给设置页。
   const SubscriptionUpdatesPage({
     super.key,
     this.service,
@@ -31,12 +37,16 @@ class SubscriptionUpdatesPage extends StatefulWidget {
     this.coverCache,
     this.learningService,
     this.notificationService = const FocusNotificationService(),
+    this.appPlatform,
+    this.embeddedInShell = false,
   });
   final SubscriptionService? service;
   final ImageResourceCache? coverCache;
   final BilibiliService? videoService;
   final LearningListService? learningService;
   final FocusNotificationService notificationService;
+  final AppPlatform? appPlatform;
+  final bool embeddedInShell;
   @override
   State<SubscriptionUpdatesPage> createState() =>
       _SubscriptionUpdatesPageState();
@@ -109,6 +119,7 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
     }
   }
 
+  /// 从订阅更新页打开设置，并沿用当前页面的平台。
   Future<void> _openSettings() async {
     if (_settingsOpen) return;
     _settingsOpen = true;
@@ -118,6 +129,7 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
           builder: (_) => SubscriptionSettingsPage(
             service: _service,
             notificationService: widget.notificationService,
+            appPlatform: widget.appPlatform,
           ),
         ),
       );
@@ -231,13 +243,11 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
     });
   }
 
-  String _date(DateTime date) {
+  /// Formats the specific discovery day underneath its broader time group.
+  String _date(DateTime date, DateTime today) {
     final local = date.toLocal();
-    final today = DateTime.now();
     final yesterday = DateTime(today.year, today.month, today.day - 1);
-    final prefix = DateUtils.isSameDay(local, today)
-        ? '今天 · '
-        : DateUtils.isSameDay(local, yesterday)
+    final prefix = DateUtils.isSameDay(local, yesterday)
         ? '昨天 · '
         : local.year == today.year
         ? ''
@@ -311,8 +321,14 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
     if (ids.isNotEmpty) await _service.markReadBatch(ids);
   });
 
-  double _filterHeight(BuildContext context, String markReadLabel) {
-    final available = MediaQuery.sizeOf(context).width.clamp(0.0, 900.0) - 32;
+  /// Reserves space for wrapping controls and, on phones, the horizontal rail.
+  double _filterHeight(
+    BuildContext context,
+    String markReadLabel, {
+    required double width,
+    required bool showSourceRail,
+  }) {
+    final available = width - 32;
     final scaler = MediaQuery.textScalerOf(context);
     var rows = 1;
     var used = 0.0;
@@ -339,42 +355,80 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
       used += width + (used > 0 ? 8 : 0);
       painter.dispose();
     }
-    return 8 +
-        rows * lineHeight +
-        (_service.sources.isEmpty ? 0 : 40 + scaler.scale(14));
+    return 8 + rows * lineHeight + (showSourceRail ? 40 + scaler.scale(14) : 0);
   }
 
+  /// Shares selection and acknowledgement callbacks between both rail layouts.
+  Widget _sourceRail({bool vertical = false}) => SubscriptionSourceRail(
+    vertical: vertical,
+    sources: _service.sources,
+    retainedFeed: _service.feed,
+    actionsReady: discoveryBlocklistActionsReady,
+    visibleFeed: _railFeed(),
+    canConfirm: _canConfirmSource,
+    selected: _sourceKey,
+    onSelect: (key) {
+      if (!mounted) return;
+      setState(() {
+        _sourceKey = key;
+        _endSelection();
+      });
+    },
+  );
+
+  /// Places scrollable sources above the feed on phones and to its left on desktop.
+  Widget _desktopSources() => SizedBox(
+    width: 216,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 0, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _sourceRail(vertical: true)),
+          const SizedBox(height: 12),
+          V7CeramicCard(
+            highlight: false,
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const V7SectionHeader(
+                  title: '订阅来源',
+                  icon: Icons.rss_feed_rounded,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '这里只显示订阅的 UP 主和合集更新。',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: V7ThemeTokens.of(context).textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  /// Renders the current feed filters and eligible mark-read action.
   Widget _filters({
     required String markReadLabel,
     required VoidCallback? markRead,
+    required bool showSourceRail,
   }) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_service.sources.isNotEmpty)
-          Expanded(
-            child: SubscriptionSourceRail(
-              sources: _service.sources,
-              retainedFeed: _service.feed,
-              actionsReady: discoveryBlocklistActionsReady,
-              visibleFeed: _railFeed(),
-              canConfirm: _canConfirmSource,
-              selected: _sourceKey,
-              onSelect: (key) {
-                if (!mounted) return;
-                setState(() {
-                  _sourceKey = key;
-                  _endSelection();
-                });
-              },
-            ),
-          ),
+        if (showSourceRail) Expanded(child: _sourceRail()),
         Wrap(
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             FilterChip(
+              selectedColor: V7ThemeTokens.of(context).accentSoft,
+              shape: const StadiumBorder(),
               label: const Text('仅未读'),
               selected: _unreadOnly,
               onSelected: (value) => setState(() {
@@ -383,6 +437,8 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
               }),
             ),
             FilterChip(
+              selectedColor: V7ThemeTokens.of(context).accentSoft,
+              shape: const StadiumBorder(),
               label: const Text('今日发布'),
               selected: _todayOnly,
               onSelected: (value) => setState(() {
@@ -400,16 +456,20 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
     ),
   );
 
+  /// Inserts visual time groups while drag selection indexes only video rows.
   List<({String key, WidgetBuilder builder})> _rows(
     List<SubscriptionFeedItem> items,
   ) {
     final rows = <({String key, WidgetBuilder builder})>[];
     String? previousDate;
+    bool? previousWasToday;
     var readSection = false;
+    final today = DateTime.now();
     for (final (index, item) in items.indexed) {
       if (!readSection && item.readAt != null) {
         readSection = true;
         previousDate = null;
+        previousWasToday = null;
         rows.add((
           key: 'read',
           builder: (context) => const Padding(
@@ -427,21 +487,34 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
           ),
         ));
       }
-      final date = _date(item.discoveredAt);
+      final isToday = DateUtils.isSameDay(item.discoveredAt.toLocal(), today);
+      if (isToday != previousWasToday) {
+        previousWasToday = isToday;
+        rows.add((
+          key: '${readSection ? 'read' : 'unread'}-group-$isToday',
+          builder: (context) => Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
+            child: V7SectionHeader(
+              title: isToday ? '今天' : '昨天与更早',
+              icon: isToday ? Icons.today_outlined : Icons.history_rounded,
+            ),
+          ),
+        ));
+      }
+      final date = _date(item.discoveredAt, today);
       if (date != previousDate) {
         previousDate = date;
         rows.add((
           key: '${readSection ? 'read' : 'unread'}-$date',
           builder: (context) => Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.symmetric(vertical: 6),
             child: Semantics(
               header: true,
               child: Text(
                 date,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                ),
+                style: v7TabularFiguresStyle(
+                  Theme.of(context).textTheme.labelMedium,
+                ).copyWith(color: V7ThemeTokens.of(context).textMuted),
               ),
             ),
           ),
@@ -484,6 +557,7 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
     return rows;
   }
 
+  /// Displays the same timeline and actions inside the shell or its own route.
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _service,
@@ -510,14 +584,17 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
       final batchEnabled =
           !_busy && discoveryBlocklistActionsReady && _selected.isNotEmpty;
       final rows = _rows(items);
-      final height = _filterHeight(context, markReadLabel);
+      final tokens = V7ThemeTokens.of(context);
       return PopScope(
         canPop: !_selecting,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop && _selecting) setState(_endSelection);
         },
         child: Scaffold(
+          backgroundColor: tokens.bg,
           appBar: AppBar(
+            automaticallyImplyLeading: !widget.embeddedInShell,
+            backgroundColor: tokens.bg,
             leading: _selecting
                 ? IconButton(
                     tooltip: '退出多选',
@@ -525,7 +602,12 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
                     onPressed: () => setState(_endSelection),
                   )
                 : null,
-            title: Text(_selecting ? '已选 ${_selected.length} 项' : '焦点订阅'),
+            title: Text(
+              _selecting ? '已选 ${_selected.length} 项' : '焦点订阅',
+              style: v7TabularFiguresStyle(
+                Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
             actions: _selecting
                 ? [
                     IconButton(
@@ -583,97 +665,126 @@ class _SubscriptionUpdatesPageState extends State<SubscriptionUpdatesPage>
           ),
           body: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
-              child: DragSelectionRegion(
-                controller: _scrollController,
-                itemCount: orderedIds.length,
-                enabled: _selecting && !_busy && discoveryBlocklistActionsReady,
-                checkedAt: (index) => _selected.contains(orderedIds[index]),
-                onDragUpdate: (update) =>
-                    _updateSelectionRange(update, orderedIds),
-                builder: (context, dragging) => RefreshIndicator(
-                  onRefresh: () => _service.refresh(manual: true),
-                  notificationPredicate: (notification) =>
-                      !dragging && notification.depth == 0,
-                  child: CustomScrollView(
+              constraints: const BoxConstraints(maxWidth: 1160),
+              child: LayoutBuilder(
+                builder: (context, bounds) {
+                  final desktop =
+                      bounds.maxWidth >= 860 &&
+                      bounds.maxWidth > bounds.maxHeight &&
+                      _service.sources.isNotEmpty;
+                  final showSourceRail =
+                      !desktop && _service.sources.isNotEmpty;
+                  const railSpace = 232.0;
+                  final height = _filterHeight(
+                    context,
+                    markReadLabel,
+                    width: bounds.maxWidth - (desktop ? railSpace : 0),
+                    showSourceRail: showSourceRail,
+                  );
+                  final feed = DragSelectionRegion(
                     controller: _scrollController,
-                    physics: dragging
-                        ? const NeverScrollableScrollPhysics()
-                        : const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      if (_service.storageError != null)
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Text(_service.storageError!),
-                          ),
-                        ),
-                      if (!_service.enabled)
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text('焦点订阅尚未开启，请在右上角设置中选择学习来源。'),
-                          ),
-                        ),
-                      if (_service.refreshing || _busy)
-                        const SliverToBoxAdapter(
-                          child: LinearProgressIndicator(),
-                        ),
-                      if (!discoveryBlocklistActionsReady)
-                        SliverToBoxAdapter(
-                          child: buildDiscoveryBlocklistStatus(),
-                        ),
-                      SliverPersistentHeader(
-                        floating: true,
-                        delegate: _SubscriptionFilterHeader(
-                          extent: height,
-                          vsync: this,
-                          child: Material(
-                            color: Theme.of(context).colorScheme.surface,
-                            child: _filters(
-                              markReadLabel: markReadLabel,
-                              markRead: markRead,
+                    itemCount: orderedIds.length,
+                    enabled:
+                        _selecting && !_busy && discoveryBlocklistActionsReady,
+                    checkedAt: (index) => _selected.contains(orderedIds[index]),
+                    onDragUpdate: (update) =>
+                        _updateSelectionRange(update, orderedIds),
+                    builder: (context, dragging) => RefreshIndicator(
+                      onRefresh: () => _service.refresh(manual: true),
+                      notificationPredicate: (notification) =>
+                          !dragging && notification.depth == 0,
+                      child: CustomScrollView(
+                        controller: _scrollController,
+                        physics: dragging
+                            ? const NeverScrollableScrollPhysics()
+                            : const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          if (_service.storageError != null)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Text(_service.storageError!),
+                              ),
+                            ),
+                          if (!_service.enabled)
+                            const SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.all(16),
+                                child: Text('焦点订阅尚未开启，请在右上角设置中选择学习来源。'),
+                              ),
+                            ),
+                          if (_service.refreshing || _busy)
+                            const SliverToBoxAdapter(
+                              child: LinearProgressIndicator(),
+                            ),
+                          if (!discoveryBlocklistActionsReady)
+                            SliverToBoxAdapter(
+                              child: buildDiscoveryBlocklistStatus(),
+                            ),
+                          SliverPersistentHeader(
+                            floating: true,
+                            delegate: _SubscriptionFilterHeader(
+                              extent: height,
+                              vsync: this,
+                              child: Material(
+                                color: tokens.bg,
+                                child: _filters(
+                                  markReadLabel: markReadLabel,
+                                  markRead: markRead,
+                                  showSourceRail: showSourceRail,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      if (hidden > 0)
-                        SliverToBoxAdapter(
-                          child: DiscoveryBlocklistNotice(hiddenCount: hidden),
-                        ),
-                      if (discoveryBlocklistReady &&
-                          items.isEmpty &&
-                          hidden == 0)
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.all(28),
-                            child: Text(
-                              '暂无匹配的更新。UP 主和合集读取部分内容建立基线；历史视频可在订阅源设置中单独导入。',
+                          if (hidden > 0)
+                            SliverToBoxAdapter(
+                              child: DiscoveryBlocklistNotice(
+                                hiddenCount: hidden,
+                              ),
+                            ),
+                          if (discoveryBlocklistReady &&
+                              items.isEmpty &&
+                              hidden == 0)
+                            const SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.all(28),
+                                child: Text('暂无匹配的更新，历史视频可在订阅源设置中单独导入。'),
+                              ),
+                            ),
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+                            sliver: SliverList.builder(
+                              itemCount: rows.length,
+                              findChildIndexCallback: (key) =>
+                                  key is ValueKey<String>
+                                  ? rows.indexWhere(
+                                              (row) => row.key == key.value,
+                                            ) <
+                                            0
+                                        ? null
+                                        : rows.indexWhere(
+                                            (row) => row.key == key.value,
+                                          )
+                                  : null,
+                              itemBuilder: (context, index) => KeyedSubtree(
+                                key: ValueKey(rows[index].key),
+                                child: rows[index].builder(context),
+                              ),
                             ),
                           ),
-                        ),
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-                        sliver: SliverList.builder(
-                          itemCount: rows.length,
-                          findChildIndexCallback: (key) =>
-                              key is ValueKey<String>
-                              ? rows.indexWhere((row) => row.key == key.value) <
-                                        0
-                                    ? null
-                                    : rows.indexWhere(
-                                        (row) => row.key == key.value,
-                                      )
-                              : null,
-                          itemBuilder: (context, index) => KeyedSubtree(
-                            key: ValueKey(rows[index].key),
-                            child: rows[index].builder(context),
-                          ),
-                        ),
+                        ],
                       ),
+                    ),
+                  );
+                  if (!desktop) return feed;
+                  return Row(
+                    children: [
+                      _desktopSources(),
+                      const SizedBox(width: railSpace - 216),
+                      Expanded(child: feed),
                     ],
-                  ),
-                ),
+                  );
+                },
               ),
             ),
           ),
@@ -722,13 +833,16 @@ class _SubscriptionFilterHeader extends SliverPersistentHeaderDelegate {
 
 /// Source management stays one level below the update feed.
 class SubscriptionSettingsPage extends StatefulWidget {
+  /// 创建订阅设置页，测试可指定平台以覆盖不同设备能力。
   const SubscriptionSettingsPage({
     super.key,
     required this.service,
     this.notificationService = const FocusNotificationService(),
+    this.appPlatform,
   });
   final SubscriptionService service;
   final FocusNotificationService notificationService;
+  final AppPlatform? appPlatform;
   @override
   State<SubscriptionSettingsPage> createState() =>
       _SubscriptionSettingsPageState();
@@ -863,9 +977,7 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('让每小时检查更可靠'),
-        content: const Text(
-          '建议将应用省电设置为“无限制”，在多任务界面加锁，并开启自启动。系统仍可能延后检查；强行停止后需重新打开应用。',
-        ),
+        content: const Text('建议将省电设为“无限制”并开启后台自启动，系统仍可能延后检查。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog),
@@ -923,11 +1035,16 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
   Widget build(BuildContext context) =>
       ListenableBuilder(listenable: _service, builder: _buildSettings);
 
+  /// 构建订阅设置及订阅源列表，独立判断后台调度与网络计费检测能力。
   Widget _buildSettings(BuildContext context, Widget? _) {
     final sources = _service.sources;
     final orderedIds = sources.map((source) => source.key).toList();
     _selected.retainAll(orderedIds);
     final batchEnabled = !_busy && _selected.isNotEmpty;
+    final supportsMeteredDetection = PlatformCapabilities.forPlatform(
+      widget.appPlatform ?? AppPlatformDetector.current,
+    ).supportsMeteredNetworkDetection;
+    final wifiOnlyBackground = _service.wifiOnlyBackgroundRefresh;
     return PopScope(
       canPop: !_selecting,
       onPopInvokedWithResult: (didPop, _) {
@@ -1022,9 +1139,9 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
                     ),
                   if (_service.enabled) ...[
                     SwitchListTile(
-                      title: const Text('系统通知（默认关闭）'),
+                      title: const Text('系统通知'),
                       value: _service.notificationsEnabled,
-                      subtitle: const Text('明确开启时才请求权限；专注期间只更新角标。'),
+                      subtitle: const Text('有新更新时发送通知，专注期间静音。'),
                       onChanged: _busy ? null : _notifications,
                     ),
                     SwitchListTile(
@@ -1043,6 +1160,37 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
                           ? null
                           : _background,
                     ),
+                    if (_service.backgroundRefreshEnabled ||
+                        wifiOnlyBackground ||
+                        !supportsMeteredDetection)
+                      SwitchListTile(
+                        key: const Key(
+                          'subscription-wifi-only-background-switch',
+                        ),
+                        title: const Text('仅在未计量网络后台检查'),
+                        value: wifiOnlyBackground,
+                        subtitle: Text(
+                          supportsMeteredDetection
+                              ? '开启后仅在非计费网络下后台检查更新。'
+                              : wifiOnlyBackground
+                              ? '当前平台不支持检测计费网络，请关闭此开关以解除限制。'
+                              : '当前平台不支持检测计费网络，此功能暂不可用。',
+                        ),
+                        onChanged:
+                            _busy ||
+                                (!supportsMeteredDetection &&
+                                    !wifiOnlyBackground)
+                            ? null
+                            : (value) {
+                                // 不支持检测的平台只允许解除已保存的限制。
+                                if (value && !supportsMeteredDetection) return;
+                                _action(
+                                  () => _service.setWifiOnlyBackgroundRefresh(
+                                    value,
+                                  ),
+                                );
+                              },
+                      ),
                     Text(
                       _service.lastBackgroundCheckAt == null
                           ? '最近后台检查：尚无记录'
@@ -1064,7 +1212,7 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
                   if (sources.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Text('UP 主和合集只读取部分内容建立基线。历史导入与更新提醒相互独立。'),
+                      child: Text('添加 UP 主或合集后将自动追踪新更新。'),
                     ),
                   for (final (index, source) in sources.indexed)
                     DragSelectionTarget(
@@ -1160,7 +1308,7 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
                                           if (source.kind ==
                                               SubscriptionKind.collection)
                                             Text(
-                                              '最近检查：${_service.checkpoint(source.key)?.lastSuccess?.toLocal().toString() ?? '尚未完成'}。检查合集首尾各两页；中间位置新增或任意重排可能未覆盖，可单独导入历史。',
+                                              '最近检查：${_service.checkpoint(source.key)?.lastSuccess?.toLocal().toString() ?? '尚未完成'}',
                                             ),
                                           if (!_selecting)
                                             Wrap(
@@ -1270,6 +1418,9 @@ class SubscriptionSourceImage extends StatelessWidget {
             ? fallback
             : AppNetworkImage(
                 imageUrl: source.imageUrl,
+                imageVariant: creator
+                    ? BilibiliImageVariant.avatar
+                    : BilibiliImageVariant.cover16x9,
                 httpHeaders: const {'Referer': 'https://www.bilibili.com/'},
                 fit: BoxFit.cover,
                 errorWidget: (_, _, _) => fallback,
@@ -1476,15 +1627,13 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
                   enabled: !_busy,
                   onChanged: (_) => setState(() => _preview = null),
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'UP主 mid（链接解析不到时必填）',
-                  ),
+                  decoration: const InputDecoration(labelText: 'UP 主 mid（可选）'),
                 ),
               const SizedBox(height: 8),
               Text(
                 _kind == SubscriptionKind.creator
-                    ? 'mid 是 UP 主空间网址中的数字，例如 space.bilibili.com/12345 中的 12345。可在 UP 主主页分享菜单复制空间链接，也可直接点主页的焦点订阅按钮。'
-                    : '打开 UP 主空间 → 合集 → 目标合集，复制链接。例如 space.bilibili.com/12345/lists/67890?type=season。无法解析时，分别填写 UP 主 mid 和合集 seasonId。暂不支持普通 series 列表。',
+                    ? '输入 UP 主空间链接或数字 mid，也可在 UP 主主页直接点击订阅。'
+                    : '粘贴 UGC 合集链接，或分别填写 mid 与 seasonId，暂不支持普通 series 列表。',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -1492,9 +1641,7 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
             if (_preview != null) ...[
               const SizedBox(height: 12),
               SubscriptionSourceImage(source: _preview!),
-              Text(
-                '确认来源：${_preview!.name}\nUP 主读取最近两页，合集读取首尾各两页后开始检查更新。合集中间位置或重排内容可能未覆盖；历史可单独导入，不修改 B站关注或收藏。',
-              ),
+              Text('确认来源：${_preview!.name}\n订阅后自动追踪新更新，不修改 B 站关注或收藏。'),
               if (!widget.service.enabled) const Text('确认订阅后将开启焦点订阅。'),
             ],
           ],
@@ -1531,13 +1678,16 @@ class _AddSourceDialogState extends State<_AddSourceDialog> {
 
 /// Adds an already resolved profile or collection without requiring copied IDs.
 class FocusSubscriptionButton extends StatefulWidget {
+  /// Creates the shared subscription action, optionally with a visible label.
   const FocusSubscriptionButton({
     super.key,
     required this.source,
     this.service,
     this.addDirectly = false,
+    this.showLabel = false,
   });
   final bool addDirectly;
+  final bool showLabel;
   final SubscriptionSource source;
   final SubscriptionService? service;
   @override
@@ -1622,6 +1772,7 @@ class _FocusSubscriptionButtonState extends State<FocusSubscriptionButton> {
     }
   }
 
+  /// Reflects subscription state with the same action and tooltip in both styles.
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _service,
@@ -1629,18 +1780,43 @@ class _FocusSubscriptionButtonState extends State<FocusSubscriptionButton> {
       final subscribed = _service.sources.any(
         (source) => source.key == widget.source.key,
       );
+      final tooltip = subscribed
+          ? '取消焦点订阅'
+          : widget.addDirectly
+          ? '添加订阅源'
+          : '加入焦点订阅';
+      final onPressed = _opening || widget.source.mid <= 0
+          ? null
+          : subscribed
+          ? _unsubscribe
+          : _open;
+      final tokens = V7ThemeTokens.of(context);
+      const buttonKey = Key('focus-subscribe-button');
+      if (widget.showLabel) {
+        return Tooltip(
+          message: tooltip,
+          child: TextButton(
+            key: buttonKey,
+            onPressed: onPressed,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              textStyle: Theme.of(context).textTheme.labelMedium,
+              backgroundColor: subscribed
+                  ? tokens.accentSoft
+                  : tokens.surfaceSubtle,
+              foregroundColor: subscribed
+                  ? tokens.accentText
+                  : tokens.textSecondary,
+            ),
+            child: Text(subscribed ? '焦点已订' : '焦点订阅'),
+          ),
+        );
+      }
       return IconButton(
-        key: const Key('focus-subscribe-button'),
-        tooltip: subscribed
-            ? '取消焦点订阅'
-            : widget.addDirectly
-            ? '添加订阅源'
-            : '加入焦点订阅',
-        onPressed: _opening || widget.source.mid <= 0
-            ? null
-            : subscribed
-            ? _unsubscribe
-            : _open,
+        key: buttonKey,
+        tooltip: tooltip,
+        onPressed: onPressed,
         icon: Icon(
           subscribed
               ? Icons.notifications_active_outlined

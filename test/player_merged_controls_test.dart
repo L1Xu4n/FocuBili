@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:focubili/features/focus/focus_timer_controller.dart';
 import 'package:focubili/features/player/player_page.dart';
 import 'package:focubili/features/player/widgets/player_control_widgets.dart';
 import 'package:focubili/features/player/widgets/player_timeline.dart';
+import 'package:focubili/models/focus_session.dart';
 import 'package:focubili/models/player_overlay_data.dart';
 import 'package:focubili/services/native_playback_service.dart';
 import 'package:focubili/services/playback_preferences_service.dart';
@@ -48,8 +50,52 @@ class _Captions extends AbOverlay {
   );
 }
 
+/// Covers shared player controls and their real playback callbacks.
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('bound playback pause shows and refreshes the grace countdown', (
+    tester,
+  ) async {
+    var now = DateTime(2026, 12, 1, 10);
+    final focus = FocusTimerController(clock: () => now);
+    try {
+      await focus.initialize();
+      final playback = AbPlayback();
+      await mountAb(tester, playback, focus: focus);
+      await focus.startFocus(
+        goal: '边看边记',
+        duration: const Duration(minutes: 25),
+        mode: FocusSessionMode.pomodoro,
+        targetBvid: abVideo.bvid,
+        targetPartCid: abVideo.cid,
+      );
+      await tester.pump();
+
+      final toggle = find.byKey(const Key('play-pause-button'));
+      final countdown = find.byKey(const Key('player-focus-grace-countdown'));
+      expect(countdown, findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(countdown).data, '思考缓冲 05:00');
+
+      now = now.add(const Duration(seconds: 1));
+      focus.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(tester.widget<Text>(countdown).data, '思考缓冲 04:59');
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(countdown, findsNothing);
+    } finally {
+      // Release the test-owned ticker before Flutter checks for pending timers.
+      try {
+        await unmountAb(tester);
+      } finally {
+        focus.dispose();
+      }
+    }
+  });
 
   for (final size in [const Size(360, 800), const Size(1280, 900)]) {
     testWidgets(

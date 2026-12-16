@@ -21,7 +21,11 @@ import 'services/linux_focus_notification_service.dart';
 import 'services/linux_mini_player.dart';
 import 'services/subscription_service.dart';
 import 'services/app_layout_preferences_service.dart';
+import 'services/learning_list_service.dart';
+import 'services/windows_experience_service.dart';
 import 'core/layout/device_orientation_policy.dart';
+
+bool _windowsWindowManagerBound = false;
 
 /// 注册框架和 Dart 未捕获错误的最小诊断记录；只保存固定操作名与异常类型，绝不保存异常原文或堆栈。
 void _installProblemDiagnostics() {
@@ -52,16 +56,50 @@ void _installProblemDiagnostics() {
 }
 
 /// 按能力表初始化桌面媒体后端与窗口；移动平台不会加载这些桌面行为。
-Future<void> _prepareWindowsDesktop({
-  PlatformServices? platformServices,
-}) async {
-  final PlatformServices services =
-      platformServices ?? PlatformServices.current;
+Future<void> _prepareWindowsDesktop() async {
+  final PlatformServices services = PlatformServices.current;
   if (services.capabilities.playbackBackend == PlaybackBackendKind.mediaKit) {
     MediaKit.ensureInitialized();
     await AppleVideoCapabilities.initialize();
   }
+  await _prepareDesktopWindow(services);
+}
+
+/// Runs the startup window policy without loading the media backend.
+@visibleForTesting
+Future<void> prepareDesktopStartupForTesting({
+  PlatformServices? platformServices,
+}) => _prepareDesktopWindow(
+  platformServices ?? PlatformServices.current,
+  forceWindowsBinding: true,
+);
+
+/// Notifies the Runner after window_manager successfully binds the HWND.
+Future<void> _bindWindowsWindowManager({bool force = false}) async {
+  if (!force && _windowsWindowManagerBound) return;
+
+  try {
+    await windowManager.ensureInitialized();
+    await const WindowsExperienceService().markWindowManagerReady();
+  } on MissingPluginException {
+    return;
+  } on PlatformException {
+    return;
+  }
+  if (!force) _windowsWindowManagerBound = true;
+}
+
+/// Prepares the startup window on platforms that use the window manager.
+Future<void> _prepareDesktopWindow(
+  PlatformServices services, {
+  bool forceWindowsBinding = false,
+}) async {
   if (!services.capabilities.supportsDesktopWindow) {
+    return;
+  }
+  if (services.platform == AppPlatform.windows) {
+    // The Runner handles window bounds, centering, and showing the window.
+    await _bindWindowsWindowManager(force: forceWindowsBinding);
     return;
   }
   await windowManager.ensureInitialized();
@@ -112,6 +150,11 @@ Future<void> main(List<String> args) async {
     return;
   }
   _installProblemDiagnostics();
+  final services = PlatformServices.current;
+  if (services.capabilities.supportsDesktopWindow &&
+      services.platform == AppPlatform.windows) {
+    await _bindWindowsWindowManager();
+  }
   // 布局只在启动时载入；设置页明确提示重启，避免播放中强制旋转。
   try {
     await const AppLayoutPreferencesService().initialize();
@@ -160,4 +203,6 @@ Future<void> main(List<String> args) async {
     AppTheme.systemOverlayStyle(Brightness.light),
   );
   runApp(const FocuBiliApp(checkForUpdatesOnStart: true));
+  // 后台清理到期学习记录，启动时无需等待存储操作。
+  unawaited(LearningListService().cleanupExpiredCompletedEntries());
 }

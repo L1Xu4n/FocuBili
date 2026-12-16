@@ -5,28 +5,44 @@ import '../../services/app_favorites_service.dart';
 import '../../services/bilibili_interaction_service.dart';
 import '../../services/bilibili_service.dart';
 import '../../services/learning_list_service.dart';
+import '../../services/offline_download_queue.dart';
+import '../../services/playback_preferences_service.dart';
 import '../learning/learning_add_sheet.dart';
+import 'video_offline_cache_batch_dialog.dart';
 import 'video_save_destination_dialog.dart';
 import 'video_favorites_batch_dialog.dart';
 
-/// 两种独立视频列表的共同保存路径；没有选目标或按取消，不写入任何内容。
+/// 视频列表的共同保存路径。
 class VideoBatchActions {
+  /// 为各保存目标配置现有服务，也允许调用方注入本机队列。
   VideoBatchActions({
     required this.learningService,
     required this.videoService,
     AppFavoritesService? appFavoritesService,
     BilibiliAccountDataService? accountService,
     BilibiliInteractionService? interactionService,
+    OfflineDownloadQueue? downloadQueue,
+    PlaybackPreferencesService? playbackPreferencesService,
   }) : appFavoritesService = appFavoritesService ?? AppFavoritesService(),
        accountService = accountService ?? BilibiliAccountDataService(),
-       interactionService = interactionService ?? BilibiliInteractionService();
+       interactionService = interactionService ?? BilibiliInteractionService(),
+       _downloadQueue = downloadQueue,
+       playbackPreferencesService =
+           playbackPreferencesService ?? const PlaybackPreferencesService();
 
   final LearningListService learningService;
   final BilibiliService videoService;
   final AppFavoritesService appFavoritesService;
   final BilibiliAccountDataService accountService;
   final BilibiliInteractionService interactionService;
+  final OfflineDownloadQueue? _downloadQueue;
+  final PlaybackPreferencesService playbackPreferencesService;
 
+  /// Resolves the queue only when the offline cache destination is opened.
+  OfflineDownloadQueue get downloadQueue =>
+      _downloadQueue ?? OfflineDownloadQueue.instance;
+
+  /// 验证选择来源并交给对应的保存弹窗处理。
   Future<bool> run(
     BuildContext context, {
     required List<CreatorVideo> videos,
@@ -67,6 +83,16 @@ class VideoBatchActions {
           ),
         );
         return true;
+      }
+      if (target == VideoSaveDestination.offlineCache) {
+        return await VideoOfflineCacheBatchDialog.show(
+          context,
+          items: items,
+          videoService: videoService,
+          downloadQueue: downloadQueue,
+          playbackPreferencesService: playbackPreferencesService,
+          sourceIsCurrent: sourceIsCurrent,
+        );
       }
       return await showDialog<bool>(
             context: context,

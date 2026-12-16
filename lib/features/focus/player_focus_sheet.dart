@@ -2,20 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/focus_session.dart';
-import 'custom_focus_duration_dialog.dart';
+import '../../services/focus_preferences_service.dart';
 import 'focus_do_not_disturb.dart';
 import 'focus_interruption_dialog.dart';
+import 'focus_mode_picker.dart';
 import 'focus_storage_notice.dart';
 import 'focus_timer_controller.dart';
-
-/// 定义从播放器开始专注时可选择的计划方式。
-enum _PlayerFocusDurationChoice {
-  twentyFiveMinutes,
-  fortyFiveMinutes,
-  part,
-  custom,
-}
 
 /// 提供播放器内开始和控制专注的底部面板。
 class PlayerFocusSheet extends StatefulWidget {
@@ -55,9 +50,9 @@ class PlayerFocusSheet extends StatefulWidget {
 /// 管理播放器专注面板中的表单、确认和控制器操作。
 class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
   late final TextEditingController _goalController;
-  _PlayerFocusDurationChoice _choice =
-      _PlayerFocusDurationChoice.twentyFiveMinutes;
-  int _customMinutes = 25;
+  FocusSessionMode _mode = FocusSessionMode.pomodoro;
+  int _pomodoroMinutes = 25;
+  int? _pauseGraceMinutes;
 
   /// 初始化默认目标，并监听输入变化以更新开始按钮。
   @override
@@ -65,6 +60,19 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
     super.initState();
     _goalController = TextEditingController(text: widget.defaultGoal);
     _goalController.addListener(_handleGoalChanged);
+    unawaited(_loadPauseGrace());
+  }
+
+  /// 读取本机缓冲档位用于说明；存储异常时由控制器采用默认值。
+  Future<void> _loadPauseGrace() async {
+    try {
+      final preferences = await FocusPreferencesService().load();
+      if (mounted) {
+        setState(() => _pauseGraceMinutes = preferences.pauseGraceMinutes);
+      }
+    } catch (_) {
+      // 专注仍可使用默认缓冲。
+    }
   }
 
   /// 目标文字变化时刷新面板，不提前创建专注记录。
@@ -75,38 +83,23 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
   }
 
   /// 返回当前选择对应的实际计划时长。
-  Duration _selectedDuration() {
-    return switch (_choice) {
-      _PlayerFocusDurationChoice.twentyFiveMinutes => const Duration(
-        minutes: 25,
-      ),
-      _PlayerFocusDurationChoice.fortyFiveMinutes => const Duration(
-        minutes: 45,
-      ),
-      _PlayerFocusDurationChoice.part => widget.partRemainingDuration,
-      _PlayerFocusDurationChoice.custom => Duration(minutes: _customMinutes),
-    };
-  }
-
-  /// 打开安全的自定义分钟弹窗，并只在确认后切换当前选项。
-  Future<void> _selectCustomDuration() async {
-    final int? minutes = await showCustomFocusDurationDialog(
-      context,
-      initialMinutes: _customMinutes,
-    );
-    if (minutes != null && mounted) {
-      setState(() {
-        _customMinutes = minutes;
-        _choice = _PlayerFocusDurationChoice.custom;
-      });
-    }
-  }
+  Duration? _selectedDuration() => FocusModePicker.plannedDurationFor(
+    mode: _mode,
+    pomodoroMinutes: _pomodoroMinutes,
+    partRemainingDuration: widget.partRemainingDuration,
+  );
 
   /// 从播放器创建带视频和分P来源的新专注记录。
   Future<void> _startFocus() async {
+    final duration = _selectedDuration();
+    if (duration == null) return;
     final bool started = await widget.controller.startFocus(
       goal: _goalController.text,
-      duration: _selectedDuration(),
+      duration: duration,
+      mode: _mode,
+      targetBvid: widget.bvid,
+      targetPartCid: widget.partCid,
+      pauseGraceMinutes: _pauseGraceMinutes,
       sourceBvid: widget.bvid,
       sourceVideoTitle: widget.videoTitle,
       sourcePartCid: widget.partCid,
@@ -120,7 +113,7 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
       return;
     }
     if (!started) {
-      _showMessage('请填写目标；当前分P剩余时间需在 1 到 180 分钟内。');
+      _showMessage('暂时无法开始专注，请检查目标和所选时长。');
       return;
     }
     await handleDoNotDisturbAfterFocusStart(context, widget.controller);
@@ -166,10 +159,9 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
 
   /// 将倒计时格式化为分秒或时分秒。
   String _formatCountdown(Duration duration) {
-    final int totalSeconds = ((duration.inMilliseconds + 999) ~/ 1000).clamp(
-      0,
-      24 * 60 * 60,
-    );
+    final int totalSeconds = duration.isNegative
+        ? 0
+        : (duration.inMilliseconds + 999) ~/ 1000;
     final int hours = totalSeconds ~/ 3600;
     final int minutes = (totalSeconds % 3600) ~/ 60;
     final int seconds = totalSeconds % 60;
@@ -181,21 +173,11 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
         '${seconds.toString().padLeft(2, '0')}';
   }
 
-  /// 将当前分P剩余时长转换为选择按钮使用的分钟提示。
-  String _formatPartDuration() {
-    final int minutes = (widget.partRemainingDuration.inSeconds / 60)
-        .ceil()
-        .clamp(1, 180);
-    return '参考当前 P（$minutes 分钟）';
-  }
-
   /// 创建没有活动专注时的目标和时长选择表单。
   Widget _buildReadyContent() {
     if (widget.controller.loadFailed) {
       return FocusStorageNotice(onRetry: widget.controller.initialize);
     }
-    final bool canStart =
-        widget.controller.isReady && _goalController.text.trim().isNotEmpty;
     return Column(
       key: const Key('player-focus-ready'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -210,66 +192,66 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
           ),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: <Widget>[
-            ChoiceChip(
-              key: const Key('player-focus-25'),
-              label: const Text('25 分钟'),
-              selected: _choice == _PlayerFocusDurationChoice.twentyFiveMinutes,
-              // 25 分钟选择函数只更新开始前的计划时长。
-              onSelected: (_) => setState(
-                () => _choice = _PlayerFocusDurationChoice.twentyFiveMinutes,
-              ),
+        FocusModePicker(
+          mode: _mode,
+          onModeChanged: (mode) => setState(() => _mode = mode),
+          pomodoroMinutes: _pomodoroMinutes,
+          onPomodoroMinutesChanged: (minutes) =>
+              setState(() => _pomodoroMinutes = minutes),
+          partRemainingDuration: widget.partRemainingDuration,
+          pauseGraceMinutes:
+              _pauseGraceMinutes ?? FocusSession.defaultPauseGraceMinutes,
+          keyPrefix: 'player-focus',
+        ),
+      ],
+    );
+  }
+
+  /// 按控制器的实时状态显示缓冲倒计时或自动挂起提示。
+  Widget _buildPauseGraceBanner(BuildContext context) {
+    final suspended = widget.controller.isAutoSuspendedByPauseTimeout;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final foreground = dark ? const Color(0xFFFFD28A) : const Color(0xFF754909);
+    final background = dark ? const Color(0xFF3B2B15) : const Color(0xFFFFF2DB);
+    return DecoratedBox(
+      key: Key(
+        suspended ? 'player-focus-auto-suspended' : 'player-focus-pause-grace',
+      ),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Icon(
+              suspended ? Icons.pause_circle_outline : Icons.coffee_outlined,
+              color: foreground,
+              size: 19,
             ),
-            ChoiceChip(
-              key: const Key('player-focus-custom'),
-              label: Text(
-                _choice == _PlayerFocusDurationChoice.custom
-                    ? '$_customMinutes 分钟'
-                    : '自定义',
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                suspended
+                    ? '已自动挂起 · 播放视频后恢复'
+                    : '思考缓冲中 · 剩余 ${_formatCountdown(widget.controller.pauseGraceRemaining)}',
+                style: v7TabularFiguresStyle(
+                  TextStyle(color: foreground, fontWeight: FontWeight.w600),
+                ),
               ),
-              selected: _choice == _PlayerFocusDurationChoice.custom,
-              // 自定义选择函数打开可输入 1 到 180 分钟的安全弹窗。
-              onSelected: (_) => unawaited(_selectCustomDuration()),
-            ),
-            ChoiceChip(
-              key: const Key('player-focus-45'),
-              label: const Text('45 分钟'),
-              selected: _choice == _PlayerFocusDurationChoice.fortyFiveMinutes,
-              // 45 分钟选择函数只更新开始前的计划时长。
-              onSelected: (_) => setState(
-                () => _choice = _PlayerFocusDurationChoice.fortyFiveMinutes,
-              ),
-            ),
-            ChoiceChip(
-              key: const Key('player-focus-current-part'),
-              label: Text(_formatPartDuration()),
-              selected: _choice == _PlayerFocusDurationChoice.part,
-              // 参考当前 P 仅用剩余时长设置会话计划，不再按完播结束。
-              onSelected: (_) =>
-                  setState(() => _choice = _PlayerFocusDurationChoice.part),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        const Text('专注独立计时；视频暂停、换 P 和完播不会结束会话。应用进入后台会暂停。'),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          key: const Key('start-player-focus'),
-          // 开始函数把目标、时长和当前视频来源一起保存。
-          onPressed: canStart ? () => unawaited(_startFocus()) : null,
-          icon: const Icon(Icons.timer_rounded),
-          label: const Text('开始专注'),
-        ),
-      ],
+      ),
     );
   }
 
   /// 创建活动专注的倒计时、暂停继续、续时和结束控制区。
   Widget _buildActiveContent(FocusSession session) {
     final bool paused = session.status == FocusSessionStatus.paused;
+    final bool free = session.mode == FocusSessionMode.free;
+    final tokens = V7ThemeTokens.of(context);
     return Column(
       key: const Key('player-focus-active'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -281,23 +263,49 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 8),
-        Text(paused ? '会话已暂停，请主动继续。' : '会话连续计时，换视频或换 P 无需重新开始。'),
+        if (widget.controller.isInPauseGrace ||
+            widget.controller.isAutoSuspendedByPauseTimeout)
+          _buildPauseGraceBanner(context)
+        else
+          Text(
+            paused
+                ? '会话已暂停，请主动继续。'
+                : switch (session.mode) {
+                    FocusSessionMode.part => '按本 P 时长 · 播完目标分 P 后结算',
+                    FocusSessionMode.pomodoro => '番茄倒计时',
+                    FocusSessionMode.free => '自由正计时',
+                    FocusSessionMode.legacy => '会话连续计时，换视频或换 P 无需重新开始。',
+                  },
+          ),
         const SizedBox(height: 12),
         FittedBox(
           fit: BoxFit.scaleDown,
           child: Text(
-            _formatCountdown(widget.controller.remainingDuration),
+            _formatCountdown(
+              free
+                  ? widget.controller.elapsedDuration
+                  : widget.controller.remainingDuration,
+            ),
             key: const Key('player-focus-countdown'),
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w800),
+            style: v7TabularFiguresStyle(
+              TextStyle(
+                fontSize: 38,
+                fontWeight: FontWeight.w700,
+                color: tokens.accentText,
+              ),
+            ),
           ),
         ),
         const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value: widget.controller.progress,
-          minHeight: 7,
-          borderRadius: BorderRadius.circular(999),
-        ),
+        if (!free)
+          LinearProgressIndicator(
+            value: widget.controller.progress,
+            color: tokens.accentFill,
+            backgroundColor: tokens.surfaceSubtle,
+            minHeight: 7,
+            borderRadius: BorderRadius.circular(999),
+          ),
         const SizedBox(height: 18),
         Wrap(
           alignment: WrapAlignment.center,
@@ -317,13 +325,14 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
               ),
               label: Text(paused ? '继续' : '暂停'),
             ),
-            OutlinedButton.icon(
-              key: const Key('extend-player-focus'),
-              // 续时函数在不超过三小时上限时增加五分钟。
-              onPressed: () => unawaited(_extendFiveMinutes()),
-              icon: const Icon(Icons.more_time_rounded),
-              label: const Text('+5 分钟'),
-            ),
+            if (!free)
+              OutlinedButton.icon(
+                key: const Key('extend-player-focus'),
+                // 续时函数在不超过三小时上限时增加五分钟。
+                onPressed: () => unawaited(_extendFiveMinutes()),
+                icon: const Icon(Icons.more_time_rounded),
+                label: const Text('+5 分钟'),
+              ),
             TextButton.icon(
               key: const Key('end-player-focus'),
               // 结束函数先显示确认弹窗，再归档实际专注时间。
@@ -337,81 +346,109 @@ class _PlayerFocusSheetState extends State<PlayerFocusSheet> {
     );
   }
 
-  /// 创建随控制器状态实时切换的播放器专注底部面板。
+  /// 创建标题和关闭入口，收起面板时保留正在运行的专注会话。
+  Widget _buildHeader(BuildContext context) => Column(
+    children: [
+      Container(
+        width: 36,
+        height: 4,
+        decoration: BoxDecoration(
+          color: Theme.of(
+            context,
+          ).colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
+          borderRadius: BorderRadius.circular(999),
+        ),
+      ),
+      const SizedBox(height: 16),
+      Row(
+        children: [
+          const Expanded(
+            child: Text(
+              '专注',
+              semanticsLabel: '播放器专注',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+          ),
+          IconButton(
+            onPressed: () => Navigator.of(context).pop(),
+            icon: const Icon(Icons.close_rounded),
+            tooltip: '关闭',
+          ),
+        ],
+      ),
+    ],
+  );
+
+  /// 在控制器就绪且目标与时长有效时启用开始按钮。
+  Widget _buildStartAction() => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: V7PrimaryButton(
+      key: const Key('start-player-focus'),
+      onPressed:
+          widget.controller.isReady &&
+              _goalController.text.trim().isNotEmpty &&
+              _selectedDuration() != null
+          ? () => unawaited(_startFocus())
+          : null,
+      child: const Text('开始专注'),
+    ),
+  );
+
+  /// 保留常规高度下固定的标题和操作，在空间受限时让整个面板滚动。
   @override
   Widget build(BuildContext context) {
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          12,
-          20,
-          20 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
+        padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + keyboardInset),
         child: ListenableBuilder(
           listenable: widget.controller,
           builder: (BuildContext context, Widget? child) {
             final FocusSession? active = widget.controller.activeSession;
-            return Column(
-              mainAxisSize: MainAxisSize.max,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.onSurfaceVariant.withValues(alpha: 0.3),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: <Widget>[
-                    const Expanded(
-                      child: Text(
-                        '专注',
-                        semanticsLabel: '播放器专注',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
+            final header = _buildHeader(context);
+            final startAction = active == null && !widget.controller.loadFailed
+                ? _buildStartAction()
+                : const SizedBox.shrink();
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                // Reserve height for the fixed controls and a usable scroll viewport.
+                final scaledTitle = MediaQuery.textScalerOf(context).scale(22);
+                final scrollAll =
+                    keyboardInset > 0 ||
+                    constraints.maxHeight < 160 + scaledTitle;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    scrollAll ? const SizedBox.shrink() : header,
+                    Expanded(
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // Preserve the form's position in the widget tree when the keyboard opens.
+                            scrollAll ? header : const SizedBox.shrink(),
+                            Text(
+                              '${widget.videoTitle} · P${widget.partPageNumber} ${widget.partTitle}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 18),
+                            if (active == null)
+                              _buildReadyContent()
+                            else
+                              _buildActiveContent(active),
+                            if (scrollAll) startAction,
+                          ],
                         ),
                       ),
                     ),
-                    IconButton(
-                      // 关闭面板函数仅返回播放器，不改变计时状态。
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded),
-                      tooltip: '关闭',
-                    ),
+                    if (!scrollAll) startAction,
                   ],
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    primary: false,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          '${widget.videoTitle} · P${widget.partPageNumber} ${widget.partTitle}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        const SizedBox(height: 18),
-                        if (active == null)
-                          _buildReadyContent()
-                        else
-                          _buildActiveContent(active),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+                );
+              },
             );
           },
         ),

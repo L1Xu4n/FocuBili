@@ -46,11 +46,8 @@ mixin _PlayerVideoCoordinator
   /// 更新当前正在播放的分 P。
   set _currentPart(VideoPart value);
 
-  /// 重置当前视频的互动状态并异步读取新视频的互动状态。
+  /// 在更换稿件时清除互动和本机操作状态。
   void _resetVideoInteractionState();
-
-  /// 在视频状态更新完成后启动互动状态读取。
-  void _startVideoInteractionStateLoad();
 
   /// Reloads local offline membership after changing the current CID.
   @override
@@ -60,6 +57,13 @@ mixin _PlayerVideoCoordinator
   void _handlePlayerEnhancementChanged() {
     if (!mounted) {
       return;
+    }
+    final branch = _pendingInteractiveBranch;
+    if (branch != null &&
+        _onlineMetadataPart == (branch.bvid, _activeVideo.aid, branch.cid) &&
+        _playerEnhancementController.graphVersion == branch.graphVersion &&
+        _playerEnhancementController.loadedBranchEdgeId == branch.edgeId) {
+      _pendingInteractiveBranch = null;
     }
     final PlaybackSnapshot snapshot = _playbackSnapshot;
     setState(() {
@@ -138,9 +142,19 @@ mixin _PlayerVideoCoordinator
     }
   }
 
-  /// 请求当前 BV 与 CID 的章节及互动信息，旧请求由控制器令牌自动丢弃。
+  /// 优先读取当前 CID 等待中的剧情分支，普通分 P 仍从章节和剧情入口开始。
   @override
   Future<void> _loadPlayerEnhancements() {
+    final branch = _pendingInteractiveBranch;
+    if (branch != null &&
+        branch.bvid == _activeVideo.bvid &&
+        branch.cid == _currentPart.cid) {
+      return _playerEnhancementController.loadBranch(
+        bvid: branch.bvid,
+        graphVersion: branch.graphVersion,
+        edgeId: branch.edgeId,
+      );
+    }
     return _playerEnhancementController.load(
       bvid: _activeVideo.bvid,
       cid: _currentPart.cid,
@@ -156,7 +170,7 @@ mixin _PlayerVideoCoordinator
       _showPlayerNotice('视频已变化，请重新选择当前视频的分 P。');
       return;
     }
-    if (part.cid == _currentPart.cid) {
+    if (part.cid == _currentPart.cid && _pendingInteractiveBranch == null) {
       if (_partSelectorExpanded) {
         _closePartSelector();
       }
@@ -184,6 +198,9 @@ mixin _PlayerVideoCoordinator
     _clearDanmakuForPart();
     _resetVideoShotPreview();
     setState(() {
+      _invalidateOnlineMetadata();
+      _resetOnlineInteractionState(keepVideoState: true);
+      _pendingInteractiveBranch = null;
       _currentPart = part;
       _progress = 0;
       _showControls = true;
@@ -192,6 +209,7 @@ mixin _PlayerVideoCoordinator
       _resetPlaybackProgressTracking();
       _interactivePromptVisible = false;
     });
+    _clearPlayerEnhancements();
     _refreshPlayerNoteIdentity();
     _shownRestoredCid = null;
     _openingResumePlan = PlaybackResumePlan.direct(part: part);
@@ -199,7 +217,6 @@ mixin _PlayerVideoCoordinator
     _resumeNoticeTimer?.cancel();
     _resetFocusPlaybackIdentity();
     unawaited(_loadCurrentLearningListEntry());
-    unawaited(_loadPlayerEnhancements());
     try {
       await _openPlaybackSource(video, part: part, quality: _currentQuality);
       if (generation == _partSwitchGeneration &&
@@ -219,7 +236,11 @@ mixin _PlayerVideoCoordinator
 
   /// 打开用户明确选择的互动剧情 CID，并提前读取这个节点的下一批选择。
   Future<void> _playInteractiveChoice(InteractiveVideoChoice choice) async {
-    if (_interactiveChoiceOpening) {
+    final graphVersion = _playerEnhancementController.graphVersion;
+    final choices = _playerEnhancementController.interactiveNode?.choices;
+    if (_interactiveChoiceOpening ||
+        graphVersion == null ||
+        choices?.contains(choice) != true) {
       return;
     }
     final video = _activeVideo;
@@ -245,6 +266,14 @@ mixin _PlayerVideoCoordinator
       duration: Duration.zero,
     );
     setState(() {
+      _invalidateOnlineMetadata();
+      _resetOnlineInteractionState(keepVideoState: true);
+      _pendingInteractiveBranch = (
+        bvid: video.bvid,
+        cid: branchPart.cid,
+        graphVersion: graphVersion,
+        edgeId: choice.edgeId,
+      );
       _currentPart = branchPart;
       _progress = 0;
       _showControls = true;
@@ -256,7 +285,6 @@ mixin _PlayerVideoCoordinator
     _openingResumePlan = PlaybackResumePlan.direct(part: branchPart);
     _refreshOfflinePartState();
     unawaited(_loadCurrentLearningListEntry());
-    unawaited(_playerEnhancementController.selectChoice(choice));
     try {
       await _openPlaybackSource(
         video,
@@ -552,6 +580,8 @@ mixin _PlayerVideoCoordinator
     // was in flight. Snapshot it under the old video before clearing the UI.
     _flushVideoNoteAutoSave(updateUi: false);
     setState(() {
+      _invalidateOnlineMetadata();
+      _pendingInteractiveBranch = null;
       _activeVideo = video;
       _currentPart = targetPart;
       _playbackSnapshot = _playbackSnapshot.copyWith(
@@ -592,6 +622,7 @@ mixin _PlayerVideoCoordinator
       _interactiveChoiceOpening = false;
       _resetVideoInteractionState();
     });
+    _clearPlayerEnhancements();
     _refreshPlayerNoteIdentity();
     _shownRestoredCid = null;
     _openingResumePlan = resumePlan;
@@ -599,8 +630,7 @@ mixin _PlayerVideoCoordinator
     _resumeNoticeTimer?.cancel();
     _resetFocusPlaybackIdentity();
     unawaited(_loadCurrentLearningListEntry());
-    _startVideoInteractionStateLoad();
-    unawaited(_loadPlayerEnhancements());
+    _loadLocalVideoActions();
     await _openPlaybackSource(
       video,
       part: targetPart,
@@ -639,30 +669,6 @@ mixin _PlayerVideoCoordinator
     }
   }
 
-  /// 打开当前合集的底部列表，让用户在同一播放器内选择其他独立视频。
-  Future<void> _showCollectionSheet(VideoCollection collection) async {
-    final VideoCollectionEntry? selected =
-        await showModalBottomSheet<VideoCollectionEntry>(
-          context: context,
-          isScrollControlled: true,
-          showDragHandle: true,
-          // 合集面板构建函数提供搜索、排序、当前位置与本机观看标记。
-          builder: (BuildContext sheetContext) => _CollectionPickerSheet(
-            collection: collection,
-            currentBvid: _activeVideo.bvid,
-            watchHistoryByBvid: _watchHistoryByBvid,
-            learningListService: _learningListService,
-            resolveLearningSelection: _resolveCollectionLearningSelection,
-            onLearningSaved: () {
-              if (mounted) unawaited(_loadCurrentLearningListEntry());
-            },
-          ),
-        );
-    if (selected != null && mounted && selected.bvid != _activeVideo.bvid) {
-      await _openCollectionVideo(selected);
-    }
-  }
-
   /// 由页面状态类提供公开 UP 主页面使用的只读内容服务。
   BilibiliPublicContentService get _publicContentService;
 
@@ -696,5 +702,150 @@ mixin _PlayerVideoCoordinator
       _handlePlayerEnhancementChanged,
     );
     _playerEnhancementController.dispose();
+  }
+}
+
+/// 把播放器的本机收藏和账号状态接入合集面板。
+extension _PlayerCollectionNavigation on _PlayerPageState {
+  /// 同步合集预览与完整面板的学习清单标记。
+  Future<void> _loadCollectionLearningMembership() async {
+    final entries = await _learningListService.loadEntries();
+    if (mounted && !_learningListService.readFailed) {
+      _collectionLearningMembership.value = {
+        for (final entry in entries) entry.bvid,
+      };
+    }
+  }
+
+  /// 仅匹配打开入口时的合集会话，同合集内切播仍可使用原入口。
+  bool _isCollectionSourceCurrent(
+    VideoCollection source,
+    int sessionGeneration,
+  ) =>
+      _collectionSessionGeneration == sessionGeneration &&
+      _sameCollection(_activeVideo.collection, source);
+
+  /// 两个合集入口共用一个详情查询和分 P 选择流程，直到弹层关闭。
+  Future<void> _showCollectionLearningAdd(
+    BuildContext context,
+    String bvid,
+    VideoCollection collection,
+  ) async {
+    final int sessionGeneration = _collectionSessionGeneration;
+    if (_collectionLearningAddBusy ||
+        !mounted ||
+        !_isCollectionSourceCurrent(collection, sessionGeneration)) {
+      return;
+    }
+    _collectionLearningAddBusy = true;
+    try {
+      final details = bvid == _activeVideo.bvid
+          ? _activeVideo
+          : await _bilibiliService.lookupVideo(bvid);
+      if (!mounted ||
+          !_isCollectionSourceCurrent(collection, sessionGeneration) ||
+          !context.mounted ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      final currentVideo = bvid == _activeVideo.bvid;
+      final video = currentVideo ? _activeVideo : details;
+      final hasLivePlayback =
+          currentVideo && _playbackSnapshot.phase == PlaybackPhase.ready;
+      final history = currentVideo ? null : _watchHistoryByBvid[bvid];
+      VideoPart? recentPart;
+      if (history != null) {
+        for (final part in video.parts) {
+          if (part.pageNumber == history.lastPartPageNumber) {
+            recentPart = part;
+            break;
+          }
+        }
+      }
+      final result = await LearningAddSheet.show(
+        context,
+        video: video,
+        currentPart: currentVideo ? _currentPart : null,
+        recentPart: recentPart,
+        position: hasLivePlayback
+            ? _playbackSnapshot.position
+            : recentPart != null
+            ? history!.lastPosition
+            : Duration.zero,
+        canConfirm: () =>
+            mounted &&
+            context.mounted &&
+            _isCollectionSourceCurrent(collection, sessionGeneration),
+        service: _learningListService,
+      );
+      if (result == null || !mounted) return;
+      await Future.wait([
+        _loadCollectionLearningMembership(),
+        _loadCurrentLearningListEntry(),
+      ]);
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('已加入所选分 P，已有进度已保留。')));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('详情读取或保存失败，请重试。')));
+      }
+    } finally {
+      _collectionLearningAddBusy = false;
+    }
+  }
+
+  /// 保存流程返回时重读本地状态，覆盖其中已有成功写入的情况。
+  Future<void> _refreshCollectionBatchState() async {
+    if (!mounted) return;
+    await Future.wait([
+      _loadCollectionLearningMembership(),
+      _loadCurrentLearningListEntry(),
+      _loadAppFavoriteState(),
+      _loadOfflineState(),
+    ]);
+  }
+
+  /// 打开完整合集，并在保存流程中核对打开时的合集与当前播放来源。
+  Future<void> _showCollectionSheet(VideoCollection collection) async {
+    final video = _activeVideo;
+    final int sessionGeneration = _collectionSessionGeneration;
+    unawaited(_loadCollectionLearningMembership());
+    final selected = await showModalBottomSheet<VideoCollectionEntry>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _CollectionPickerSheet(
+        collection: collection,
+        currentBvid: video.bvid,
+        ownerName: video.ownerName,
+        watchHistoryByBvid: _watchHistoryByBvid,
+        learningMembership: _collectionLearningMembership,
+        onAddLearning: (context, bvid) =>
+            _showCollectionLearningAdd(context, bvid, collection),
+        sourceIsCurrent: () =>
+            mounted &&
+            _isCollectionSourceCurrent(collection, sessionGeneration),
+        batchActions: VideoBatchActions(
+          learningService: _learningListService,
+          videoService: _bilibiliService,
+          appFavoritesService: _appFavoritesService,
+          interactionService: _interactionService,
+          downloadQueue: _downloadQueue,
+          playbackPreferencesService: _playbackPreferencesService,
+        ),
+        onBatchFinished: _refreshCollectionBatchState,
+        bilibiliSubscription: _collectionSubscription,
+        onToggleBilibiliSubscription: () =>
+            _toggleActiveCollectionSubscription(collection),
+      ),
+    );
+    if (selected != null && mounted && selected.bvid != _activeVideo.bvid) {
+      await _openCollectionVideo(selected);
+    }
   }
 }

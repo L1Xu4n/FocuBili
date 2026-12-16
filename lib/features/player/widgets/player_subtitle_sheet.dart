@@ -165,9 +165,9 @@ class _PlayerSubtitleSheetState extends State<PlayerSubtitleSheet> {
         dialogTitle: '保存已有字幕',
       );
       if (mounted && path != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已导出 ${package.cueCount} 条字幕（完整时间轴）。')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('已导出 ${package.cueCount} 条字幕。')));
       }
     } catch (error) {
       if (mounted) {
@@ -259,7 +259,7 @@ class _PlayerSubtitleSheetState extends State<PlayerSubtitleSheet> {
                             ),
                             PopupMenuItem(
                               value: SubtitleExportFormat.text,
-                              child: Text('导出文本（含时间轴）'),
+                              child: Text('导出文本'),
                             ),
                           ],
                           icon: _exporting
@@ -341,7 +341,7 @@ class _PlayerSubtitleSheetState extends State<PlayerSubtitleSheet> {
 
   Widget _buildDiagnostics() => ExpansionTile(
     title: const Text('字幕来源诊断'),
-    subtitle: const Text('仅标识与哈希，不含正文或登录信息'),
+    subtitle: const Text('不含字幕正文和登录信息'),
     children: [
       Padding(
         padding: const EdgeInsets.all(16),

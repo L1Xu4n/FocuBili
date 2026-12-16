@@ -36,6 +36,9 @@ class Win32Window {
   // |Show| is called. Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size);
 
+  // Creates a hidden window using signed screen coordinates in physical pixels.
+  bool CreatePhysical(const std::wstring& title, const RECT& bounds);
+
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
@@ -71,6 +74,23 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
+  // Updates only the minimum track size, leaving the system's other limits.
+  void ApplyMinimumTrackSize(HWND hwnd, LPARAM lparam) const;
+
+  // Tracks the drag before plugins can consume the size/move messages.
+  void OnEnterSizeMove();
+  // Ends the drag and applies any work-area adjustment deferred during it.
+  void OnExitSizeMove(HWND hwnd);
+
+  // Identifies geometry owned by a fullscreen window or transition.
+  virtual bool IsFullscreenWindow() const { return false; }
+
+  // Lets fullscreen reapply monitor bounds, using the DPI hint when provided.
+  virtual void OnFullscreenGeometryRefresh(const RECT* = nullptr) {}
+
+  // Fits a normal window to its current monitor without taking focus.
+  void ClampToCurrentWorkArea(HWND hwnd);
+
  private:
   friend class WindowClassRegistrar;
 
@@ -91,6 +111,8 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  bool in_size_move_ = false;
+  bool pending_work_area_clamp_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

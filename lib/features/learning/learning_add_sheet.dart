@@ -109,6 +109,7 @@ abstract final class LearningAddSheet {
     return _showParts(context, videos, service, canConfirm: canConfirm);
   }
 
+  /// 从清单快照读取已有任务和剩余容量，再打开分 P 选择弹窗。
   static Future<LearningBatchResult?> _showParts(
     BuildContext context,
     List<VideoPreview> videos,
@@ -118,7 +119,17 @@ abstract final class LearningAddSheet {
     VideoPart? recentPart,
     Duration position = Duration.zero,
   }) async {
-    final state = await service.loadState();
+    final LearningListState state;
+    try {
+      state = await service.loadState();
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('未保存，请检查设备存储后重试')));
+      }
+      return null;
+    }
     if (!context.mounted || canConfirm?.call() == false) return null;
     if (service.readFailed) {
       ScaffoldMessenger.of(
@@ -140,7 +151,7 @@ abstract final class LearningAddSheet {
         canConfirm: canConfirm,
         service: service,
         existingIds: entries.map((e) => e.stableId).toSet(),
-        count: entries.length,
+        count: LearningListService.activeEntryCount(entries),
         folders: state.folders,
         currentPart: currentPart,
         recentPart: recentPart,
@@ -356,6 +367,7 @@ class _PartSelectionState extends State<_PartSelection> {
     Navigator.pop(context, result);
   }
 
+  /// 渲染分 P 选择、剩余容量和加入按钮。
   @override
   Widget build(BuildContext context) {
     final duplicate = _selected.intersection(widget.existingIds).length;
@@ -499,7 +511,7 @@ class _PartSelectionState extends State<_PartSelection> {
                       _saving
                           ? '正在保存…'
                           : added > remaining
-                          ? '超过100条上限'
+                          ? '超过${LearningListService.maximumEntries}条上限'
                           : '确认加入',
                     ),
                   ),

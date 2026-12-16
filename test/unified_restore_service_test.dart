@@ -4,7 +4,10 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:focubili/models/learning_list_entry.dart';
 import 'package:focubili/models/video_note.dart';
+import 'package:focubili/models/video_preview.dart';
+import 'package:focubili/services/learning_list_service.dart';
 import 'package:focubili/services/unified_export_service.dart';
 import 'package:focubili/services/unified_restore_notes.dart';
 import 'package:focubili/services/unified_restore_service.dart';
@@ -128,6 +131,43 @@ void main() {
       );
     },
   );
+
+  // Export and restore a task created through the real learning-list service.
+  test('real ZIP preview and restore preserve task completion time', () async {
+    final completedAt = DateTime.utc(2026, 11, 22, 8, 5, 12, 345, 678);
+    final learning = LearningListService(clock: () => completedAt);
+    const video = VideoPreview(
+      bvid: 'BV1GJ411x7h7',
+      cid: 712,
+      title: '已完成的课程',
+      ownerName: 'UP主',
+      parts: [
+        VideoPart(
+          pageNumber: 1,
+          cid: 712,
+          title: '第一节',
+          duration: Duration(minutes: 2),
+        ),
+      ],
+    );
+    final original = (await learning.addVideo(
+      video,
+      status: LearningListStatus.completed,
+    )).single;
+    expect(original.completedAt!.isAtSameMomentAs(completedAt), isTrue);
+    final packaged = await UnifiedExportService().buildPackage(
+      sections: {UnifiedExportSection.learning},
+    );
+
+    SharedPreferences.setMockInitialValues({});
+    final plan = await restore.inspect(packaged.bytes);
+    expect(plan.preview.single, '${UnifiedExportSection.learning.label}：1 项');
+    expect(plan.warnings, isEmpty);
+    expect((await restore.apply(plan)).added, 1);
+    final restored = (await learning.loadState()).entries.single;
+    expect(restored.completedAt!.isAtSameMomentAs(completedAt), isTrue);
+    expect(restored.toJson(), original.toJson());
+  });
 
   test(
     'reopens the ZIP produced by the stable v1.9.0+32 release source',

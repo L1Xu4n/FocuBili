@@ -3,6 +3,23 @@ import 'playback_mode.dart';
 export 'playback_line_preference.dart';
 export 'playback_mode.dart';
 
+/// 定义视频编码选择策略；默认优先兼容性，省流模式优先设备确认支持的硬解低码率轨道。
+enum PlaybackCodecPreference {
+  compatible('兼容优先'),
+  dataSaver('硬解省流');
+
+  const PlaybackCodecPreference(this.label);
+
+  final String label;
+
+  static PlaybackCodecPreference fromName(Object? value) {
+    return values.firstWhere(
+      (PlaybackCodecPreference preference) => preference.name == value,
+      orElse: () => compatible,
+    );
+  }
+}
+
 /// 定义设置页可以选择的常用 B 站视频清晰度。
 enum PreferredPlaybackQuality {
   p360(16, '流畅 360P'),
@@ -120,10 +137,19 @@ class PlaybackPreferences {
   static const defaultSpeeds = <double>[0.75, 1, 1.25, 1.5, 2, 3];
   static const double defaultLongPressPlaybackSpeed = 3;
 
-  /// 限制长按倍速为 1–5 倍，以 0.25 倍为步长，损坏配置沿用三倍速。
-  static double normalizeLongPressPlaybackSpeed(double value) => value.isFinite
-      ? (value.clamp(1, 5) * 4).round() / 4
-      : defaultLongPressPlaybackSpeed;
+  static const double minLongPressPlaybackSpeed = 0.5;
+  static const double maxLongPressPlaybackSpeed = 5;
+
+  /// 长按倍速支持播放后端范围内的小数，精确至 0.01 倍。
+  static double normalizeLongPressPlaybackSpeed(double value) {
+    if (!value.isFinite) return defaultLongPressPlaybackSpeed;
+    final clamped = value.clamp(
+      minLongPressPlaybackSpeed,
+      maxLongPressPlaybackSpeed,
+    );
+    return (clamped * 100).round() / 100;
+  }
+
   static const double defaultSubtitleFontSize = 16;
   static const double minSubtitleFontSize = 12;
   static const double maxSubtitleFontSize = 36;
@@ -168,6 +194,7 @@ class PlaybackPreferences {
     this.subtitlePosition = defaultSubtitlePosition,
     this.subtitleOpacity = defaultSubtitleOpacity,
     this.autoEnableSubtitles = false,
+    this.defaultAudioOnly = false,
     this.subtitlePriority = SubtitlePriority.chineseCcFirst,
     this.appVolume = 1,
     this.linePreference = PlaybackLinePreference.smart,
@@ -182,8 +209,11 @@ class PlaybackPreferences {
     this.wifiDefaultQuality = PreferredPlaybackQuality.p720,
     this.mobileDefaultQuality = PreferredPlaybackQuality.p720,
     this.preferOfflineCache = false,
+    this.codecPreference = PlaybackCodecPreference.compatible,
+    this.wifiOnlyOfflineDownloads = false,
     this.playbackSpeeds = defaultSpeeds,
     this.longPressPlaybackSpeed = defaultLongPressPlaybackSpeed,
+    this.enableSteplessPlaybackSpeed = true,
   });
 
   final bool enableDoubleTapSeek;
@@ -191,6 +221,7 @@ class PlaybackPreferences {
   final double subtitlePosition;
   final double subtitleOpacity;
   final bool autoEnableSubtitles;
+  final bool defaultAudioOnly;
   final SubtitlePriority subtitlePriority;
   final double appVolume;
   final PlaybackLinePreference linePreference;
@@ -204,8 +235,11 @@ class PlaybackPreferences {
   final PreferredPlaybackQuality wifiDefaultQuality;
   final PreferredPlaybackQuality mobileDefaultQuality;
   final bool preferOfflineCache;
+  final PlaybackCodecPreference codecPreference;
+  final bool wifiOnlyOfflineDownloads;
   final List<double> playbackSpeeds;
   final double longPressPlaybackSpeed;
+  final bool enableSteplessPlaybackSpeed;
 
   /// 返回只替换指定字段的新配置，避免页面直接修改旧对象。
   PlaybackPreferences copyWith({
@@ -213,6 +247,7 @@ class PlaybackPreferences {
     double? subtitlePosition,
     double? subtitleOpacity,
     bool? autoEnableSubtitles,
+    bool? defaultAudioOnly,
     SubtitlePriority? subtitlePriority,
     double? appVolume,
     PlaybackLinePreference? linePreference,
@@ -227,8 +262,11 @@ class PlaybackPreferences {
     PreferredPlaybackQuality? wifiDefaultQuality,
     PreferredPlaybackQuality? mobileDefaultQuality,
     bool? preferOfflineCache,
+    PlaybackCodecPreference? codecPreference,
+    bool? wifiOnlyOfflineDownloads,
     List<double>? playbackSpeeds,
     double? longPressPlaybackSpeed,
+    bool? enableSteplessPlaybackSpeed,
   }) {
     return PlaybackPreferences(
       mode: mode ?? this.mode,
@@ -239,6 +277,7 @@ class PlaybackPreferences {
         subtitleOpacity ?? this.subtitleOpacity,
       ),
       autoEnableSubtitles: autoEnableSubtitles ?? this.autoEnableSubtitles,
+      defaultAudioOnly: defaultAudioOnly ?? this.defaultAudioOnly,
       subtitlePriority: subtitlePriority ?? this.subtitlePriority,
       appVolume: DoubleTapRegions.normalize(
         appVolume ?? this.appVolume,
@@ -264,12 +303,17 @@ class PlaybackPreferences {
       wifiDefaultQuality: wifiDefaultQuality ?? this.wifiDefaultQuality,
       mobileDefaultQuality: mobileDefaultQuality ?? this.mobileDefaultQuality,
       preferOfflineCache: preferOfflineCache ?? this.preferOfflineCache,
+      codecPreference: codecPreference ?? this.codecPreference,
+      wifiOnlyOfflineDownloads:
+          wifiOnlyOfflineDownloads ?? this.wifiOnlyOfflineDownloads,
       playbackSpeeds: playbackSpeeds == null
           ? this.playbackSpeeds
           : normalizeSpeeds(playbackSpeeds),
       longPressPlaybackSpeed: longPressPlaybackSpeed == null
           ? this.longPressPlaybackSpeed
           : normalizeLongPressPlaybackSpeed(longPressPlaybackSpeed),
+      enableSteplessPlaybackSpeed:
+          enableSteplessPlaybackSpeed ?? this.enableSteplessPlaybackSpeed,
     );
   }
 }

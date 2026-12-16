@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:focubili/features/focus/focus_statistics_page.dart';
 import 'package:focubili/features/focus/focus_timer_controller.dart';
+import 'package:focubili/models/focus_session.dart';
 
 /// 注册统计看板的指标展示、搜索、删除和清空记录组件测试。
 void main() {
@@ -26,8 +27,11 @@ void main() {
     await controller.startFocus(
       goal: '学习 Flutter',
       duration: const Duration(minutes: 25),
+      mode: FocusSessionMode.part,
+      targetBvid: 'BV1TEST',
+      targetPartCid: 456,
     );
-    await controller.endFocusEarly();
+    await controller.handlePlaybackCompleted(bvid: 'BV1TEST', partCid: 456);
     await controller.startFocus(
       goal: '阅读项目文档',
       duration: const Duration(minutes: 45),
@@ -56,12 +60,24 @@ void main() {
     final Rect historyPane = tester.getRect(
       find.byKey(const Key('focus-statistics-history-pane')),
     );
-    expect(overviewPane.top, historyPane.top);
-    expect(historyPane.left, greaterThan(overviewPane.right));
-    expect(
-      tester.getRect(find.byKey(const Key('focus-total-duration'))).left,
-      lessThan(tester.getRect(find.byKey(Key('focus-history-$latestId'))).left),
-    );
+    expect(historyPane.top, greaterThan(overviewPane.bottom));
+    expect(historyPane.left, overviewPane.left);
+    expect(historyPane.right, overviewPane.right);
+    final trend = tester.getRect(find.byKey(const Key('focus-trend-card')));
+    final insight = tester.getRect(find.byKey(const Key('focus-insight-card')));
+    expect(trend.top, insight.top);
+    expect(historyPane.top, greaterThan(trend.bottom));
+    final total = tester.getRect(find.byKey(const Key('focus-total-duration')));
+    final days = tester.getRect(find.byKey(const Key('focus-day-count')));
+    expect(total.top, days.top);
+    expect(days.left, greaterThan(total.right));
+
+    await tester.tap(find.byKey(const Key('focus-history-filter-completed')));
+    await tester.pump();
+    expect(find.text('学习 Flutter'), findsOneWidget);
+    expect(find.text('阅读项目文档'), findsNothing);
+    await tester.tap(find.byKey(const Key('focus-history-filter-all')));
+    await tester.pump();
 
     await tester.ensureVisible(find.byKey(const Key('focus-history-search')));
     await tester.enterText(
@@ -86,6 +102,8 @@ void main() {
 
   /// 验证统一清空会删除历史，但不影响页面继续正常显示空状态。
   testWidgets('专注统计看板可以清空全部历史', (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final FocusTimerController controller = FocusTimerController(
       tickInterval: const Duration(days: 1),
     );
@@ -100,6 +118,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: FocusStatisticsPage(controller: controller)),
     );
+    expect(find.text('近 7 天趋势'), findsOneWidget);
+    expect(find.byKey(const Key('focus-statistics-wide-layout')), findsNothing);
     await tester.tap(find.byKey(const Key('clear-focus-history')));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, '全部清空'));
@@ -142,5 +162,8 @@ void main() {
     );
     final InkWell record = recordCard.child! as InkWell;
     expect(record.onTap, isNotNull);
+    final videoLink = find.byKey(Key('open-focus-history-video-$id'));
+    expect(videoLink.hitTestable(), findsOneWidget);
+    expect(find.text('视频：BV1LEGACY'), findsOneWidget);
   });
 }

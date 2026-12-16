@@ -3,7 +3,10 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <utility>
+
 #include "resource.h"
+#include "window_geometry.h"
 
 namespace {
 
@@ -18,10 +21,6 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
-// 限制桌面窗口的最小外框尺寸，避免宽屏导航和播放器控制在过小窗口中重叠。
-constexpr int kMinimumWindowWidth = 900;
-constexpr int kMinimumWindowHeight = 640;
-
 /// Registry key for app theme preference.
 ///
 /// A value of 0 indicates apps should use dark mode. A non-zero or missing
@@ -34,12 +33,6 @@ constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme"
 static int g_active_window_count = 0;
 
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
-
-// Scale helper to convert logical scaler values to physical using passed in
-// scale factor
-int Scale(int source, double scale_factor) {
-  return static_cast<int>(source * scale_factor);
-}
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
 // This API is only needed for PerMonitor V1 awareness mode.
@@ -124,25 +117,45 @@ Win32Window::~Win32Window() {
   Destroy();
 }
 
+// Converts the legacy logical bounds to the physical creation path.
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
                          const Size& size) {
-  Destroy();
-
-  const wchar_t* window_class =
-      WindowClassRegistrar::GetInstance()->GetWindowClass();
-
   const POINT target_point = {static_cast<LONG>(origin.x),
                               static_cast<LONG>(origin.y)};
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const double scale_factor = dpi > 0 ? dpi / 96.0 : 1.0;
+  const int64_t max_dim = (std::numeric_limits<int>::max)();
+  const LONG left =
+      origin.x == 0
+          ? 0
+          : ToWindowLong(ScaleWindowDimension(static_cast<int>(origin.x),
+                                              scale_factor, max_dim));
+  const LONG top =
+      origin.y == 0
+          ? 0
+          : ToWindowLong(ScaleWindowDimension(static_cast<int>(origin.y),
+                                              scale_factor, max_dim));
+  const int64_t width = ScaleWindowDimension(static_cast<int>(size.width),
+                                             scale_factor, max_dim);
+  const int64_t height = ScaleWindowDimension(static_cast<int>(size.height),
+                                              scale_factor, max_dim);
+  return CreatePhysical(
+      title, {left, top, ToWindowLong(static_cast<int64_t>(left) + width),
+              ToWindowLong(static_cast<int64_t>(top) + height)});
+}
+
+// Creates the native frame without rescaling screen coordinates.
+bool Win32Window::CreatePhysical(const std::wstring& title, const RECT& bounds) {
+  Destroy();
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
-      nullptr, nullptr, GetModuleHandle(nullptr), this);
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, bounds.left, bounds.top,
+      RectWidth(bounds), RectHeight(bounds), nullptr, nullptr,
+      GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
@@ -177,6 +190,55 @@ LRESULT CALLBACK Win32Window::WndProc(HWND const window,
   return DefWindowProc(window, message, wparam, lparam);
 }
 
+// Applies a DPI-aware minimum that fits on the current display.
+void Win32Window::ApplyMinimumTrackSize(HWND hwnd, LPARAM lparam) const {
+  const HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO monitor_info{sizeof(MONITORINFO)};
+  if (!::GetMonitorInfoW(monitor, &monitor_info)) {
+    return;
+  }
+  UINT dpi = ::GetDpiForWindow(hwnd);
+  if (dpi == 0) {
+    dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  }
+  const POINT minimum = CalculateMinimumTrackSize(monitor_info.rcWork, dpi / 96.0);
+  auto* min_max_info = reinterpret_cast<MINMAXINFO*>(lparam);
+  min_max_info->ptMinTrackSize.x = minimum.x;
+  min_max_info->ptMinTrackSize.y = minimum.y;
+}
+
+// Records that Windows has started an interactive move or resize.
+void Win32Window::OnEnterSizeMove() {
+  in_size_move_ = true;
+}
+
+// Consumes the deferred adjustment once, even if both handlers see the exit.
+void Win32Window::OnExitSizeMove(HWND hwnd) {
+  in_size_move_ = false;
+  const bool needs_clamp = std::exchange(pending_work_area_clamp_, false);
+  if (needs_clamp && !IsFullscreenWindow() && !::IsZoomed(hwnd) &&
+      !::IsIconic(hwnd)) {
+    ClampToCurrentWorkArea(hwnd);
+  }
+}
+
+// Moves or resizes the normal window only when its bounds exceed the work area.
+void Win32Window::ClampToCurrentWorkArea(HWND hwnd) {
+  RECT bounds{};
+  const HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO monitor_info{sizeof(MONITORINFO)};
+  if (!::IsIconic(hwnd) && ::GetWindowRect(hwnd, &bounds) &&
+      ::GetMonitorInfoW(monitor, &monitor_info)) {
+    const RECT fitted = ClampWindowRectToWorkArea(bounds, monitor_info.rcWork);
+    if (!::EqualRect(&bounds, &fitted)) {
+      ::SetWindowPos(hwnd, nullptr, fitted.left, fitted.top,
+                     RectWidth(fitted), RectHeight(fitted),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+  }
+}
+
+// Routes geometry changes to the fullscreen owner or the normal window frame.
 LRESULT
 Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
@@ -184,13 +246,8 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_GETMINMAXINFO: {
-      auto min_max_info = reinterpret_cast<MINMAXINFO*>(lparam);
-      const UINT dpi = ::GetDpiForWindow(hwnd);
-      const double scale_factor = dpi > 0 ? dpi / 96.0 : 1.0;
-      min_max_info->ptMinTrackSize.x =
-          Scale(kMinimumWindowWidth, scale_factor);
-      min_max_info->ptMinTrackSize.y =
-          Scale(kMinimumWindowHeight, scale_factor);
+      DefWindowProc(hwnd, message, wparam, lparam);
+      ApplyMinimumTrackSize(hwnd, lparam);
       return 0;
     }
 
@@ -202,22 +259,56 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_ENTERSIZEMOVE:
+      OnEnterSizeMove();
+      break;
+    case WM_EXITSIZEMOVE:
+      OnExitSizeMove(hwnd);
+      break;
     case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-
+      if (::IsIconic(hwnd)) {
+        return 0;
+      }
+      const auto* suggested = reinterpret_cast<const RECT*>(lparam);
+      if (IsFullscreenWindow()) {
+        OnFullscreenGeometryRefresh(suggested);
+      } else if (!::IsZoomed(hwnd) && suggested != nullptr) {
+        RECT bounds = *suggested;
+        const HMONITOR monitor =
+            ::MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitor_info{sizeof(MONITORINFO)};
+        if (::GetMonitorInfoW(monitor, &monitor_info)) {
+          bounds = in_size_move_
+                       ? ClampWindowSizePreserveOrigin(bounds, monitor_info.rcWork)
+                       : ClampWindowRectToWorkArea(bounds, monitor_info.rcWork);
+        }
+        ::SetWindowPos(hwnd, nullptr, bounds.left, bounds.top,
+                       RectWidth(bounds), RectHeight(bounds),
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+      }
       return 0;
+    }
+    case WM_DISPLAYCHANGE: {
+      if (::IsIconic(hwnd)) {
+        break;
+      }
+      if (IsFullscreenWindow()) {
+        OnFullscreenGeometryRefresh(nullptr);
+      } else if (!::IsZoomed(hwnd)) {
+        if (in_size_move_) {
+          pending_work_area_clamp_ = true;
+        } else {
+          ClampToCurrentWorkArea(hwnd);
+        }
+      }
+      break;
     }
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
+        MoveWindow(child_content_, rect.left, rect.top, RectWidth(rect),
+                   RectHeight(rect), TRUE);
       }
       return 0;
     }
@@ -236,7 +327,10 @@ Win32Window::MessageHandler(HWND hwnd,
   return DefWindowProc(window_handle_, message, wparam, lparam);
 }
 
+// Releases the window and drops any deferred resize adjustment.
 void Win32Window::Destroy() {
+  in_size_move_ = false;
+  pending_work_area_clamp_ = false;
   OnDestroy();
 
   if (window_handle_) {
@@ -253,19 +347,21 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
       GetWindowLongPtr(window, GWLP_USERDATA));
 }
 
+// Embeds and fits the child to the current client area.
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
   RECT frame = GetClientArea();
 
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
+  MoveWindow(content, frame.left, frame.top, RectWidth(frame),
+             RectHeight(frame), TRUE);
 
   SetFocus(child_content_);
 }
 
+// Returns an empty client rectangle if Windows cannot query the bounds.
 RECT Win32Window::GetClientArea() {
-  RECT frame;
+  RECT frame{};
   GetClientRect(window_handle_, &frame);
   return frame;
 }

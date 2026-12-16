@@ -1,6 +1,9 @@
 import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 
+// Player parts reach the shared coordinator through this library's import.
+export 'windows_fullscreen_coordinator.dart' show WindowsFullscreenCoordinator;
+
 /// Wraps runner-owned Windows operations with a testable typed method channel.
 class WindowsExperienceService {
   /// Uses the shared runner channel unless a test supplies an isolated channel.
@@ -8,6 +11,11 @@ class WindowsExperienceService {
     this.channel = const MethodChannel('com.focubili.app/windows_experience'),
   });
   final MethodChannel channel;
+
+  /// Tells the Runner that window_manager has bound the HWND.
+  Future<void> markWindowManagerReady() async {
+    await channel.invokeMethod<bool>('markWindowManagerReady');
+  }
 
   /// Copies actual image pixels in both PNG and widely supported Windows DIB formats.
   Future<void> copyImage({
@@ -44,5 +52,19 @@ class WindowsExperienceService {
     await channel.invokeMethod<bool>('setFullscreenProtection', {
       'enabled': enabled,
     });
+  }
+
+  /// Reports whether the Runner window is fullscreen.
+  Future<bool> isWindowFullscreen() async {
+    final result = await channel.invokeMethod<bool>('isWindowFullscreen');
+    return result == true;
+  }
+
+  /// Requests a native fullscreen transition and reports whether it succeeded.
+  Future<bool> setWindowFullscreen(bool enabled) async {
+    final result = await channel.invokeMethod<bool>('setWindowFullscreen', {
+      'enabled': enabled,
+    });
+    return result == true;
   }
 }

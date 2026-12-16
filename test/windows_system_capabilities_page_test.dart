@@ -70,7 +70,7 @@ void main() {
     expect(find.text('未来继续提醒'), findsOneWidget);
     expect(find.text('当前为普通 exe'), findsOneWidget);
     expect(find.text('需要手动启动'), findsOneWidget);
-    expect(find.textContaining('受限功能授权'), findsOneWidget);
+    expect(find.textContaining('Windows“时钟”手动开启'), findsOneWidget);
     expect(find.textContaining('Windows 11 可自动切换'), findsNothing);
     expect(find.textContaining('精确闹钟权限'), findsNothing);
     expect(find.textContaining('电量优化'), findsNothing);

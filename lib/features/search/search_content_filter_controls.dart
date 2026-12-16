@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/search_content_filter.dart';
 
 /// Stable input state for the search sheet's local filtering options.
@@ -110,15 +113,17 @@ class _SearchContentFilterControlsState
     children: [
       SwitchListTile.adaptive(
         key: const Key('search-learning-only'),
-        contentPadding: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        tileColor: V7ThemeTokens.of(context).surfaceSubtle,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
         title: const Text('过滤明显娱乐内容'),
-        subtitle: const Text('可选实验规则，按标题和标签判断，可能误判；不会仅按分区屏蔽。'),
+        subtitle: const Text('按标题和标签过滤娱乐向内容，可能存在误判。'),
         value: widget.value.learningOnly,
         onChanged: (value) =>
             widget.onChanged(widget.value.copyWith(learningOnly: value)),
       ),
       const SizedBox(height: 8),
-      Text('最低播放量', style: Theme.of(context).textTheme.titleMedium),
+      const V7SectionHeader(title: '最低播放量', icon: Icons.play_circle_outline),
       Slider(
         key: const Key('search-play-count-slider'),
         min: 0,
@@ -143,6 +148,7 @@ class _SearchContentFilterControlsState
           LengthLimitingTextInputFormatter(10),
         ],
         decoration: const InputDecoration(
+          prefixIcon: Icon(Icons.numbers_rounded),
           labelText: '自定义最低播放量',
           suffixText: '次',
           hintText: '0 表示不限',
@@ -158,9 +164,9 @@ class _SearchContentFilterControlsState
         },
       ),
       const SizedBox(height: 24),
-      Text('关键词排除', style: Theme.of(context).textTheme.titleMedium),
+      const V7SectionHeader(title: '关键词排除', icon: Icons.filter_alt_outlined),
       const SizedBox(height: 8),
-      const Text('任一词命中即隐藏；英文不区分大小写，按字面包含匹配。每行一词，也可用逗号分隔。留空表示不限。'),
+      const Text('每行一词或用逗号分隔，命中任一词即隐藏，留空不限。'),
       const SizedBox(height: 12),
       TextFormField(
         key: const Key('search-title-keywords'),

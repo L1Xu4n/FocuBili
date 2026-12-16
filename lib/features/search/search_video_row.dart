@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
+
 /// 让搜索结果的封面、标题和操作随实际宽度与文字大小排布。
 class SearchVideoRow extends StatelessWidget {
   /// 接收展示资料和既有操作，布局组件不负责查询或修改视频数据。
@@ -14,6 +17,7 @@ class SearchVideoRow extends StatelessWidget {
     required this.thumbnailBuilder,
     required this.menu,
     required this.onTap,
+    this.learningAction,
     this.opening = false,
     this.onLongPress,
     this.selected = false,
@@ -27,6 +31,7 @@ class SearchVideoRow extends StatelessWidget {
   final String danmakuCount;
   final Widget Function(double width) thumbnailBuilder;
   final Widget menu;
+  final Widget? learningAction;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final bool selected;
@@ -39,7 +44,7 @@ class SearchVideoRow extends StatelessWidget {
     String label,
     String value,
   ) {
-    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    final color = V7ThemeTokens.of(context).textMuted;
     return Semantics(
       label: '$label $value',
       excludeSemantics: true,
@@ -53,9 +58,9 @@ class SearchVideoRow extends StatelessWidget {
               value,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: color, height: 1.1),
+              style: v7TabularFiguresStyle(
+                Theme.of(context).textTheme.bodySmall,
+              ).copyWith(color: color, height: 1.1),
             ),
           ),
         ],
@@ -64,8 +69,13 @@ class SearchVideoRow extends StatelessWidget {
   }
 
   /// 标题与资料对齐封面两端，圆形菜单使用独立方形区域，不撑高统计行。
-  Widget _buildDetails(BuildContext context, double coverHeight) {
+  Widget _buildDetails(
+    BuildContext context,
+    double coverHeight,
+    Widget? shortcut,
+  ) {
     final theme = Theme.of(context);
+    final tokens = V7ThemeTokens.of(context);
     final byline = '$owner · $publishedAt';
     return Stack(
       children: [
@@ -81,14 +91,15 @@ class SearchVideoRow extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall?.copyWith(
+                  color: tokens.text,
                   fontWeight: FontWeight.w600,
                   height: 1.25,
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.only(
+                padding: EdgeInsets.only(
                   top: 5,
-                  right: kMinInteractiveDimension,
+                  right: kMinInteractiveDimension * (shortcut == null ? 1 : 2),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -106,7 +117,7 @@ class SearchVideoRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                          color: tokens.textSecondary,
                           height: 1.2,
                         ),
                       ),
@@ -143,6 +154,14 @@ class SearchVideoRow extends StatelessWidget {
           height: kMinInteractiveDimension,
           child: menu,
         ),
+        if (shortcut != null)
+          Positioned(
+            right: kMinInteractiveDimension,
+            bottom: 0,
+            width: kMinInteractiveDimension,
+            height: kMinInteractiveDimension,
+            child: shortcut,
+          ),
       ],
     );
   }
@@ -153,13 +172,16 @@ class SearchVideoRow extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final largeText = MediaQuery.textScalerOf(context).scale(14) > 18;
+        final shortcut = constraints.maxWidth >= 390 && !largeText
+            ? learningAction
+            : null;
         final width = (constraints.maxWidth * (largeText ? .29 : .36)).clamp(
           92.0,
           160.0,
         );
         return Material(
           color: selected
-              ? Theme.of(context).colorScheme.secondaryContainer
+              ? V7ThemeTokens.of(context).accentSoft
               : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
@@ -188,7 +210,9 @@ class SearchVideoRow extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(width: 12),
-                  Expanded(child: _buildDetails(context, width * 9 / 16)),
+                  Expanded(
+                    child: _buildDetails(context, width * 9 / 16, shortcut),
+                  ),
                 ],
               ),
             ),

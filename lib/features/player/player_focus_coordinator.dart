@@ -10,6 +10,7 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
   int? _lastFocusPlaybackPartCid;
   bool? _lastFocusPlaybackPlaying;
   bool? _lastFocusPlaybackReady;
+  bool? _lastFocusPlaybackUnsettled;
   bool _focusSeekTransitionActive = false;
   bool _leaveRequestInProgress = false;
   bool _allowRoutePop = false;
@@ -77,6 +78,7 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
     _observedFocusStatus = controller?.activeSession?.status;
     controller?.addListener(_handleFocusStateChanged);
     if (controller != null) {
+      _resetFocusPlaybackIdentity();
       _syncFocusPlaybackState(_playbackSnapshot);
     }
   }
@@ -138,7 +140,7 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
     setState(() {});
   }
 
-  /// 只消费新的真实完播边沿，并在播放身份变化时同步专注控制器。
+  /// 过滤过渡快照，把真实完播、暂停与恢复同步给专注控制器。
   void _syncFocusPlaybackState(
     PlaybackSnapshot snapshot, {
     bool playbackJustEnded = false,
@@ -147,7 +149,14 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
     if (controller == null) {
       return;
     }
-    if (playbackJustEnded) {
+    final source = snapshot.sourceIdentity;
+    if (source != null &&
+        (source.bvid != _activeVideo.bvid || source.cid != _currentPart.cid)) {
+      return;
+    }
+    if (playbackJustEnded &&
+        !_focusSeekTransitionActive &&
+        !snapshot.isRestoringPosition) {
       unawaited(
         controller.completeForPlaybackPart(
           bvid: _activeVideo.bvid,
@@ -165,19 +174,28 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
         snapshot.phase != PlaybackPhase.error) {
       return;
     }
-    if (actuallyPlaying && _focusSeekTransitionActive) {
+    if (actuallyPlaying &&
+        !snapshot.isRestoringPosition &&
+        _focusSeekTransitionActive) {
       _finishFocusSeekTransition(syncCurrentSnapshot: false);
     }
+    final bool unsettled =
+        !ready ||
+        _focusSeekTransitionActive ||
+        snapshot.isRestoringPosition ||
+        (!actuallyPlaying && snapshot.playRequested == true);
     if (_lastFocusPlaybackBvid == _activeVideo.bvid &&
         _lastFocusPlaybackPartCid == _currentPart.cid &&
         _lastFocusPlaybackPlaying == actuallyPlaying &&
-        _lastFocusPlaybackReady == ready) {
+        _lastFocusPlaybackReady == ready &&
+        _lastFocusPlaybackUnsettled == unsettled) {
       return;
     }
     _lastFocusPlaybackBvid = _activeVideo.bvid;
     _lastFocusPlaybackPartCid = _currentPart.cid;
     _lastFocusPlaybackPlaying = actuallyPlaying;
     _lastFocusPlaybackReady = ready;
+    _lastFocusPlaybackUnsettled = unsettled;
     unawaited(
       controller.updatePlaybackState(
         bvid: _activeVideo.bvid,
@@ -189,6 +207,14 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
         partPageNumber: _currentPart.pageNumber,
         partTitle: _currentPart.title,
         position: snapshot.position,
+      ),
+    );
+    unawaited(
+      controller.handleBoundVideoPlaybackChanged(
+        bvid: _activeVideo.bvid,
+        cid: _currentPart.cid,
+        isPlaying: actuallyPlaying,
+        isSeekingOrBuffering: unsettled,
       ),
     );
   }
@@ -259,6 +285,7 @@ mixin _PlayerFocusCoordinator on State<PlayerPage> {
     _lastFocusPlaybackPartCid = null;
     _lastFocusPlaybackPlaying = null;
     _lastFocusPlaybackReady = null;
+    _lastFocusPlaybackUnsettled = null;
   }
 
   /// 计算当前分 P 尚未播放的时长，并限制在专注模块允许的 1 到 180 分钟内。

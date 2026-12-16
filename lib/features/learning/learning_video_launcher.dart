@@ -1,19 +1,21 @@
-import 'learning_add_sheet.dart';
 import 'package:flutter/material.dart';
 
+import '../../models/focus_session.dart';
 import '../../models/learning_list_entry.dart';
-import '../../models/video_preview.dart';
 import '../../models/playback_queue.dart';
+import '../../models/video_preview.dart';
 import '../../services/bilibili_service.dart';
 import '../../services/learning_list_service.dart';
 import '../../services/offline_video_service.dart';
 import '../../services/playback_preferences_service.dart';
-import 'learning_video_lookup.dart';
+import '../focus/focus_timer_scope.dart';
 import '../player/player_page.dart';
+import 'learning_add_sheet.dart';
+import 'learning_video_lookup.dart';
 
 /// 统一从学习清单查询视频详情，并恢复任务保存的分P和播放时间点。
 abstract final class LearningVideoLauncher {
-  /// 打开学习任务对应的视频；查询失败时在当前页面显示不打断操作的提示。
+  /// 打开指定分 P；需要专注时，在确认原分 P 可用后尝试启动绑定会话。
   static Future<bool> open(
     BuildContext context,
     LearningListEntry entry, {
@@ -21,6 +23,7 @@ abstract final class LearningVideoLauncher {
     LearningListService? learningListService,
     List<LearningListEntry>? playlist,
     OfflineVideoService? offlineVideoService,
+    bool startFocusMode = false,
     PlaybackPreferencesService preferencesService =
         const PlaybackPreferencesService(),
   }) async {
@@ -61,6 +64,10 @@ abstract final class LearningVideoLauncher {
         );
         return false;
       }
+      if (startFocusMode) {
+        await _startPartFocus(context, entry, _findPart(video, entry));
+        if (!context.mounted) return false;
+      }
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           // 播放页构建函数恢复学习任务的分P、时间点和同一份本机清单服务。
@@ -84,6 +91,37 @@ abstract final class LearningVideoLauncher {
       }
       return false;
     }
+  }
+
+  /// 用真实分 P 的剩余时长启动专注，已有会话或时长不足时继续打开该节。
+  static Future<void> _startPartFocus(
+    BuildContext context,
+    LearningListEntry entry,
+    VideoPart part,
+  ) async {
+    final controller = FocusTimerScope.maybeOf(context);
+    final duration = part.duration > Duration.zero
+        ? part.duration
+        : entry.duration;
+    final remaining = duration - entry.position;
+    if (controller == null || remaining < FocusSession.minimumPartDuration) {
+      return;
+    }
+    await controller.initialize();
+    if (!context.mounted || controller.hasActiveSession) return;
+    await controller.startFocus(
+      goal: '看完 ${part.title.isEmpty ? entry.title : part.title}',
+      duration: remaining,
+      sourceBvid: entry.bvid,
+      sourceVideoTitle: entry.title,
+      sourcePartCid: part.cid,
+      sourcePartPageNumber: part.pageNumber,
+      sourcePartTitle: part.title,
+      sourcePosition: entry.position,
+      mode: FocusSessionMode.part,
+      targetBvid: entry.bvid,
+      targetPartCid: part.cid,
+    );
   }
 
   /// 按保存的 CID 创建播放器；未传整份清单时只播放所选任务，不能进入视频自带合集。

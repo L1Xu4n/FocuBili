@@ -132,7 +132,7 @@ class _PlayerControlSizePageState extends State<PlayerControlSizePage> {
           onSelected: _previewNotice,
           itemBuilder: (context) => const [
             PopupMenuItem(value: '字幕设置', child: Text('字幕设置')),
-            PopupMenuItem(value: '听视频', child: Text('听视频（省流）')),
+            PopupMenuItem(value: '听视频', child: Text('听视频')),
           ],
         ),
       ),

@@ -54,7 +54,6 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
   bool _ready = false;
   bool _loadFailed = false;
   bool _disposed = false;
-  bool _finishingExpiredSession = false;
   bool _observingLifecycle = false;
   bool _backgroundInterruptionRecorded = false;
   int _doNotDisturbSyncGeneration = 0;
@@ -91,6 +90,20 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 返回当前活动记录的完成比例，没有活动记录时为零。
   double get progress => _activeSession?.progressAt(_clock()) ?? 0;
+
+  /// 表示当前计时正在使用视频暂停缓冲。
+  bool get isInPauseGrace => _activeSession?.pauseGraceDeadlineAt != null;
+
+  /// 返回缓冲剩余时长，截止前后都不会出现负值。
+  Duration get pauseGraceRemaining {
+    final deadline = _activeSession?.pauseGraceDeadlineAt;
+    final remaining = deadline?.difference(_clock()) ?? Duration.zero;
+    return remaining > Duration.zero ? remaining : Duration.zero;
+  }
+
+  /// 表示专注因缓冲超时挂起，可由绑定视频的播放恢复。
+  bool get isAutoSuspendedByPauseTimeout =>
+      _activeSession?.autoSuspendedByPauseTimeout == true;
 
   /// 读取本机专注状态并恢复计时；重复调用会复用同一个任务。
   Future<void> initialize() {
@@ -144,7 +157,7 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// 创建新专注；默认立即计时，视频信息只用于恢复最近观看位置。
+  /// 创建新专注；固定目标和最近观看书签支持分别传入。
   Future<bool> startFocus({
     required String goal,
     required Duration duration,
@@ -157,15 +170,38 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
     String? sourceFramePath,
     Duration sourcePosition = Duration.zero,
     bool completeOnPartEnd = false,
+    FocusSessionMode mode = FocusSessionMode.legacy,
+    String? targetBvid,
+    int? targetPartCid,
+    int? pauseGraceMinutes,
   }) async {
-    if (!_ready || hasActiveSession) {
+    if (_disposed || !_ready || hasActiveSession) {
       return false;
     }
     final String normalizedGoal = _limitGoal(goal.trim());
-    if (normalizedGoal.isEmpty ||
-        duration < minimumDuration ||
-        duration > maximumDuration) {
+    final validDuration = switch (mode) {
+      FocusSessionMode.free => duration >= Duration.zero,
+      FocusSessionMode.part => duration >= FocusSession.minimumPartDuration,
+      _ => duration >= minimumDuration && duration <= maximumDuration,
+    };
+    if (normalizedGoal.isEmpty || !validDuration) {
       return false;
+    }
+    final normalizedTarget = targetBvid?.trim();
+    final boundBvid = normalizedTarget?.isNotEmpty == true
+        ? normalizedTarget
+        : null;
+    var graceMinutes =
+        pauseGraceMinutes ?? FocusSession.defaultPauseGraceMinutes;
+    if (pauseGraceMinutes == null &&
+        (boundBvid != null || mode != FocusSessionMode.legacy)) {
+      try {
+        graceMinutes =
+            (await _focusPreferencesService.load()).pauseGraceMinutes;
+      } catch (_) {
+        // 设置不可用时仍可用默认档位开始。
+      }
+      if (_disposed || hasActiveSession) return false;
     }
     final DateTime now = _clock();
     _activeSession = FocusSession.start(
@@ -181,7 +217,10 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
       sourcePartTitle: sourcePartTitle,
       sourceFramePath: sourceFramePath,
       sourcePosition: sourcePosition,
-      completeOnPartEnd: false,
+      mode: mode,
+      targetBvid: boundBvid,
+      targetPartCid: targetPartCid,
+      pauseGraceMinutes: graceMinutes,
     );
     _lastFinishedSession = null;
     _lastCheckpointAt = now;
@@ -309,11 +348,77 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  /// 兼容旧播放器调用；分 P 完播不会结束整个专注会话。
+  /// 接收通过播放器过滤的真实暂停或播放状态，仅作用于固定目标。
+  Future<void> handleBoundVideoPlaybackChanged({
+    required String bvid,
+    required int? cid,
+    required bool isPlaying,
+    bool isSeekingOrBuffering = false,
+  }) async {
+    final session = _activeSession;
+    if (session == null ||
+        isSeekingOrBuffering ||
+        session.targetBvid != bvid ||
+        (session.targetPartCid != null && session.targetPartCid != cid)) {
+      return;
+    }
+    final now = _clock();
+    final deadline = session.pauseGraceDeadlineAt;
+    if (deadline != null && _hasReachedPlan(session, now)) {
+      final finishedAt = now.isAfter(deadline) ? deadline : now;
+      await _completeNaturally(
+        session.finishAt(finishedAt, finalStatus: FocusSessionStatus.completed),
+      );
+      return;
+    }
+    var next = session;
+    if (deadline != null && !now.isBefore(deadline)) {
+      next = session.suspendForPauseTimeout();
+    }
+    if (isPlaying) {
+      if (next.autoSuspendedByPauseTimeout) {
+        next = next.resumeAt(now);
+      } else if (next.pauseGraceDeadlineAt != null) {
+        next = next.clearPauseGraceAt(now);
+      }
+    } else if (next.status == FocusSessionStatus.running &&
+        next.pauseGraceDeadlineAt == null) {
+      next = next.beginPauseGraceAt(now);
+    }
+    if (!identical(next, session)) await _applyPlaybackTransition(next);
+  }
+
+  /// 保持已计时检查点同步，并将播放引起的状态切换持久化。
+  Future<void> _applyPlaybackTransition(FocusSession next) async {
+    _activeSession = next;
+    _lastCheckpointAt = next.currentRunStartedAt;
+    _syncTicker();
+    notifyListeners();
+    await _persist();
+  }
+
+  /// 兼容既有播放器入口；只有按本 P 模式的固定目标完播可以结算。
   Future<bool> completeForPlaybackPart({
     required String bvid,
     required int partCid,
-  }) async => false;
+  }) => handlePlaybackCompleted(bvid: bvid, partCid: partCid);
+
+  /// 以实际投入时长归档匹配的目标分 P，重复完播边沿返回 false。
+  Future<bool> handlePlaybackCompleted({
+    required String bvid,
+    required int partCid,
+  }) async {
+    final session = _activeSession;
+    if (session == null ||
+        session.mode != FocusSessionMode.part ||
+        !session.completeOnPartEnd ||
+        session.targetBvid != bvid ||
+        session.targetPartCid != partCid) {
+      return false;
+    }
+    await _completeNaturally(session.finishAtPartEnd(_clock()));
+    return true;
+  }
 
   /// 更新活动会话的最近观看书签，保持当前计时和暂停状态。
   Future<void> associateVideo({
@@ -400,6 +505,7 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
     final FocusSession? session = _activeSession;
     if (session == null ||
         !session.isActive ||
+        session.mode == FocusSessionMode.free ||
         extension <= Duration.zero ||
         session.plannedDuration + extension > maximumDuration) {
       return false;
@@ -411,13 +517,21 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
-  /// 将刚正常完成的任务重新打开并增加时长，历史中的完成记录会被移回活动状态。
+  /// 将刚完成的任务以实际已投入时长为起点续时。
   Future<bool> extendCompletedFocus(Duration extension) async {
     final FocusSession? finished = _lastFinishedSession;
     if (finished == null ||
+        hasActiveSession ||
         finished.status != FocusSessionStatus.completed ||
-        extension <= Duration.zero ||
-        finished.plannedDuration + extension > maximumDuration) {
+        finished.mode == FocusSessionMode.free ||
+        extension <= Duration.zero) {
+      return false;
+    }
+    final previousDuration = finished.mode == FocusSessionMode.part
+        ? finished.accumulatedFocusDuration
+        : finished.plannedDuration;
+    final nextDuration = previousDuration + extension;
+    if (nextDuration > maximumDuration || nextDuration.inMilliseconds == 0) {
       return false;
     }
     _history = _history
@@ -554,11 +668,26 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
       _syncTicker();
       return;
     }
-    if (session.remainingAt(_clock()) <= Duration.zero) {
-      unawaited(_completeExpiredSession());
+    final DateTime now = _clock();
+    final deadline = session.pauseGraceDeadlineAt;
+    if (_hasReachedPlan(session, now)) {
+      final finishedAt = deadline != null && now.isAfter(deadline)
+          ? deadline
+          : now;
+      unawaited(
+        _completeNaturally(
+          session.finishAt(
+            finishedAt,
+            finalStatus: FocusSessionStatus.completed,
+          ),
+        ),
+      );
       return;
     }
-    final DateTime now = _clock();
+    if (deadline != null && !now.isBefore(deadline)) {
+      unawaited(_applyPlaybackTransition(session.suspendForPauseTimeout()));
+      return;
+    }
     if (_lastCheckpointAt == null ||
         now.difference(_lastCheckpointAt!) >= const Duration(seconds: 15)) {
       _activeSession = session.checkpointAt(now);
@@ -568,29 +697,23 @@ class FocusTimerController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// 把到时任务标记为正常完成，并防止相邻计时回调重复归档。
-  Future<void> _completeExpiredSession() async {
-    if (_finishingExpiredSession) {
-      return;
-    }
-    final FocusSession? session = _activeSession;
-    if (session == null || session.status != FocusSessionStatus.running) {
-      return;
-    }
-    _finishingExpiredSession = true;
-    _finalizeSession(
-      session.finishAt(_clock(), finalStatus: FocusSessionStatus.completed),
-    );
+  /// 判断有计划的会话是否已经用完计时时长。
+  bool _hasReachedPlan(FocusSession session, DateTime now) =>
+      session.mode != FocusSessionMode.free &&
+      session.remainingAt(now) <= Duration.zero;
+
+  /// 同步移除活动会话并归档，再落盘和发送通知，防止相邻事件重复结算。
+  Future<void> _completeNaturally(FocusSession session) async {
+    _finalizeSession(session);
     await _persist();
     unawaited(_notificationService.cancelReminder(session.id));
     unawaited(
       _notificationService.showFocusCompleted(
         sessionId: session.id,
         goal: session.goal,
-        focusedMinutes: session.plannedDuration.inMinutes,
+        focusedMinutes: session.accumulatedFocusDuration.inMinutes,
       ),
     );
-    _finishingExpiredSession = false;
   }
 
   /// 统一把结束记录放入历史首位、停止计时器并通知所有页面刷新。

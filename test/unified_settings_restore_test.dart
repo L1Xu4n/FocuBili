@@ -19,6 +19,7 @@ const _runtime = {
   DeviceSettingsRuntimeAdapter.enabledKey: true,
   DeviceSettingsRuntimeAdapter.notificationsKey: true,
   DeviceSettingsRuntimeAdapter.backgroundKey: true,
+  DeviceSettingsRuntimeAdapter.wifiOnlyBackgroundKey: true,
   DeviceSettingsRuntimeAdapter.imageCapacityKey: 64 * 1024 * 1024,
 };
 
@@ -101,13 +102,13 @@ void main() {
       final preferences = await SharedPreferences.getInstance();
       final plan = restore.validate(values);
       expect(plan.candidateCount, 5);
-      expect(plan.skippedCount, 11);
+      expect(plan.skippedCount, 12);
       expect(preferences.get(_speeds), isNull);
 
       final result = await restore.apply(plan);
       expect(result.added, 4);
       expect(result.retained, 1);
-      expect(result.skipped, 11);
+      expect(result.skipped, 12);
       expect(preferences.getString(_theme), 'system');
       expect(preferences.getDouble(_opacity), 0.75);
       expect(preferences.getStringList(_speeds), ['1.0', '2.0']);
@@ -155,7 +156,7 @@ void main() {
         'unknown': {'accountToken': 'synthetic'},
         'appearance.text_scale': 1.15, // JSON-only, not in v1 ZIP.
       });
-      expect(result.skipped, 6);
+      expect(result.skipped, 7);
       expect(result.added, 0);
       expect(result.retained, 0);
     },
@@ -181,6 +182,8 @@ void main() {
     for (final bad in [
       {_opacity: null},
       {_opacity: '0.6'},
+      {'focus.pause_grace_minutes': 6},
+      {'appearance.show_cover_progress': 'true'},
       {_blocklist: '{"version":1,"videos":{}}'},
       {_blocklist: '{"version":1,"videos":{"bad":"x"},"creators":{}}'},
       {_blocklist: '{"version":1,"videos":{},"creators":{"0":"x"}}'},
@@ -200,6 +203,35 @@ void main() {
     }
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getKeys(), isEmpty);
+  });
+
+  // ZIP transfers the new preferences while keeping an explicit local value.
+  test('ZIP transfers portable grace and appearance preferences', () async {
+    const values = {
+      'focus.pause_grace_minutes': 10,
+      'appearance.show_unread_badge': false,
+      'appearance.show_cover_progress': true,
+      'appearance.tabular_time': false,
+    };
+    SharedPreferences.setMockInitialValues(values);
+    final export = await UnifiedExportService(
+      settingsRuntimeAdapter: _ExportRuntime(),
+    ).buildPackage(sections: {UnifiedExportSection.settings});
+    final settings = ZipDecoder()
+        .decodeBytes(export.bytes)
+        .find('settings.json')!;
+    final exported =
+        (jsonDecode(utf8.decode(settings.content)) as Map)['values']
+            as Map<String, dynamic>;
+    SharedPreferences.setMockInitialValues({'focus.pause_grace_minutes': 3});
+    final result = await restore.restore(exported);
+    final preferences = await SharedPreferences.getInstance();
+    expect(result.added, 3);
+    expect(result.retained, 1);
+    expect(preferences.getInt('focus.pause_grace_minutes'), 3);
+    expect(preferences.getBool('appearance.show_unread_badge'), isFalse);
+    expect(preferences.getBool('appearance.show_cover_progress'), isTrue);
+    expect(preferences.getBool('appearance.tabular_time'), isFalse);
   });
 
   test('rollback removes an earlier addition if a later write fails', () async {

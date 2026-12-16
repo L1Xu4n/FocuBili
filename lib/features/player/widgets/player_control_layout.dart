@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../../core/widgets/v7_surface.dart';
 import 'player_control_widgets.dart';
 
 /// 顶栏空间不足时将右侧操作换到下一行，放大按钮不会压出画面。
@@ -22,36 +24,42 @@ class PlayerTopControlBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = PlayerControlSize(scale);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final fits =
-            constraints.maxWidth >=
-            size.button + actionsWidth + (title == null ? 0 : 64 * size.scale);
-        if (fits) {
-          return Row(
-            children: [
-              leading,
-              Expanded(child: title ?? const SizedBox.shrink()),
-              ...actions,
-            ],
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+    return V7GlassBar(
+      radius: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final fits =
+              constraints.maxWidth >=
+              size.button +
+                  actionsWidth +
+                  (title == null ? 0 : 64 * size.scale);
+          if (fits) {
+            return Row(
               children: [
                 leading,
-                if (title != null) Expanded(child: title!),
+                Expanded(child: title ?? const SizedBox.shrink()),
+                ...actions,
               ],
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Wrap(alignment: WrapAlignment.end, children: actions),
-            ),
-          ],
-        );
-      },
+            );
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  leading,
+                  if (title != null) Expanded(child: title!),
+                ],
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(alignment: WrapAlignment.end, children: actions),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

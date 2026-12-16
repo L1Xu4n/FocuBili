@@ -133,7 +133,7 @@ class _PlayerAbRepeatDockState extends State<PlayerAbRepeatDock> {
               move(const Offset(0, _step)),
         },
         child: Tooltip(
-          message: '拖动 A–B 控件（也可用方向键）',
+          message: '拖动调整 A–B 控件',
           excludeFromSemantics: true,
           // The grip is hit-tested above the player surface. Track its captured
           // pointer from down so there is neither a long-press nor a pan threshold.

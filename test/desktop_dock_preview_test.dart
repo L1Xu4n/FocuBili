@@ -151,6 +151,11 @@ void main() {
     await save('collapsed');
     await tester.tap(find.byKey(const Key('desktop-dock-open')));
     await settle();
+    final search = find.byKey(const Key('home-start-search'));
+    final dock = find.byKey(const Key('desktop-learning-dock'));
+    expect(tester.getRect(search).bottom, lessThan(tester.getRect(dock).top));
+    expect(tester.getCenter(search).dx, closeTo(tester.getCenter(dock).dx, 1));
+    expect(search.hitTestable(), findsOneWidget);
     expect(find.byKey(const Key('continue-learning-card')), findsOneWidget);
     expect(find.byKey(const Key('focus-ready-card')), findsOneWidget);
     expect(

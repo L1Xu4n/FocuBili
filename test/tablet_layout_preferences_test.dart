@@ -92,6 +92,11 @@ void main() {
   test('长按倍速默认兼容并持久化', () async {
     const service = PlaybackPreferencesService();
     expect((await service.load()).longPressPlaybackSpeed, 3);
+    expect((await service.load()).enableSteplessPlaybackSpeed, isTrue);
+    await service.saveLongPressPlaybackSpeed(0.95);
+    await service.saveSteplessPlaybackSpeedEnabled(false);
+    expect((await service.load()).longPressPlaybackSpeed, 0.95);
+    expect((await service.load()).enableSteplessPlaybackSpeed, isFalse);
     await service.saveLongPressPlaybackSpeed(2.25);
     expect((await service.load()).longPressPlaybackSpeed, 2.25);
     await service.saveLongPressPlaybackSpeed(double.nan);

@@ -39,6 +39,40 @@ void main() {
     );
   });
 
+  test('学习清单保留天数只保存支持的值并通知监听者', () async {
+    const key = AppBehaviorPreferencesService.learningCompletedRetentionDaysKey;
+    final service = AppBehaviorPreferencesService();
+    final prefs = await SharedPreferences.getInstance();
+    expect(await service.loadLearningCompletedRetentionDays(), 14);
+    expect(await service.tryLoadLearningCompletedRetentionDays(), 14);
+    final changes = AppBehaviorPreferencesService.changes;
+    final initial = changes.value;
+    for (final days in [0, 3, 7, 14, 30]) {
+      await service.saveLearningCompletedRetentionDays(days);
+      expect(prefs.getInt(key), days);
+      expect(await service.loadLearningCompletedRetentionDays(), days);
+      expect(await service.tryLoadLearningCompletedRetentionDays(), days);
+    }
+    expect(changes.value, initial + 5);
+    await expectLater(
+      service.saveLearningCompletedRetentionDays(15),
+      throwsArgumentError,
+    );
+    expect(prefs.getInt(key), 30);
+    expect(changes.value, initial + 5);
+    await prefs.setInt(key, 99);
+    expect(await service.loadLearningCompletedRetentionDays(), 14);
+    expect(await service.tryLoadLearningCompletedRetentionDays(), 14);
+    await prefs.setString(key, '7');
+    expect(await service.loadLearningCompletedRetentionDays(), 14);
+    expect(await service.tryLoadLearningCompletedRetentionDays(), 14);
+    final unavailable = AppBehaviorPreferencesService(
+      preferencesLoader: () async => throw StateError('测试读取失败'),
+    );
+    expect(await unavailable.loadLearningCompletedRetentionDays(), 14);
+    expect(await unavailable.tryLoadLearningCompletedRetentionDays(), isNull);
+  });
+
   /// 验证三个行为开关均可独立写入并由同一服务重新读取。
   test('行为偏好可以独立持久化', () async {
     final SharedPreferences preferences = await SharedPreferences.getInstance();

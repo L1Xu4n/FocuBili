@@ -487,9 +487,7 @@ class _PlayerAbRepeatSheetState extends State<PlayerAbRepeatSheet> {
                   const SizedBox(height: 12),
                   _point('B', _b),
                   const SizedBox(height: 12),
-                  const Text(
-                    '到 B 点回到 A 点。暂停会保留区间；跳到区间外、切换分 P 或退出播放页会清除循环。听视频与画面使用同一区间。',
-                  ),
+                  const Text('到达 B 点自动回到 A 点；跳出区间、切换分 P 或退出将清除循环。'),
                   Text(
                     widget.resumeFullLoop ? '退出区间后恢复原来的整片循环。' : '退出区间后恢复普通播放。',
                   ),
@@ -517,7 +515,7 @@ class _PlayerAbRepeatSheetState extends State<PlayerAbRepeatSheet> {
                         widget.onClear();
                         _close();
                       },
-                      child: const Text('清除区间，恢复原播放方式'),
+                      child: const Text('清除区间循环'),
                     ),
                 ],
               ),

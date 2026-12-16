@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../core/layout/adaptive_layout.dart';
 import '../../core/layout/adaptive_page_frame.dart';
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/focus_session.dart';
 import '../../models/focus_statistics.dart';
 import 'focus_storage_notice.dart';
@@ -226,10 +228,15 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
   }
 
   /// 创建顶部四项核心指标组成的自适应看板网格。
-  Widget _buildMetricBoard(FocusStatisticsSnapshot snapshot) {
+  Widget _buildMetricBoard(
+    FocusStatisticsSnapshot snapshot, {
+    required bool wide,
+  }) {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final double width = (constraints.maxWidth - 12) / 2;
+        final columns = wide ? 4 : 2;
+        final double width =
+            (constraints.maxWidth - 12 * (columns - 1)) / columns;
         return Wrap(
           spacing: 12,
           runSpacing: 12,
@@ -270,39 +277,93 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
 
   /// 创建完成率、平均时长、最长时长和连续天数的详细分析卡片。
   Widget _buildInsightCard(FocusStatisticsSnapshot snapshot) {
-    return Card(
+    final tokens = V7ThemeTokens.of(context);
+    final plannedCompleted =
+        snapshot.completedCount - snapshot.freeCompletedCount;
+    final plannedEndedEarly =
+        snapshot.endedEarlyCount - snapshot.freeEndedEarlyCount;
+    final freeCount =
+        snapshot.freeCompletedCount + snapshot.freeEndedEarlyCount;
+    final insights = [
+      ('平均时长', _formatDuration(snapshot.averageFocusedDuration)),
+      ('单次最长', _formatDuration(snapshot.longestFocusedDuration)),
+      ('连续专注', '${snapshot.currentStreakDays} 天'),
+      ('关联课程', '${snapshot.linkedVideoCount} 条记录'),
+    ];
+    return V7CeramicCard(
       key: const Key('focus-insight-card'),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            const Text(
-              '完成情况',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          V7SectionHeader(
+            title: '完成情况分析',
+            icon: Icons.track_changes_rounded,
+            trailing: Text(
+              '${(snapshot.completionRate * 100).round()}%',
+              style: v7TabularFiguresStyle(
+                TextStyle(
+                  color: tokens.accentText,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
-            const SizedBox(height: 12),
-            LinearProgressIndicator(
-              value: snapshot.completionRate,
-              minHeight: 8,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '按时完成 ${snapshot.completedCount} 次 · '
-              '提前结束 ${snapshot.endedEarlyCount} 次 · '
-              '打断 ${snapshot.interruptionCount} 次',
-            ),
-            const Divider(height: 26),
-            Wrap(
-              spacing: 20,
-              runSpacing: 10,
-              children: <Widget>[
-                Text('平均 ${_formatDuration(snapshot.averageFocusedDuration)}'),
-                Text('最长 ${_formatDuration(snapshot.longestFocusedDuration)}'),
-                Text('连续 ${snapshot.currentStreakDays} 天'),
-                Text('关联视频 ${snapshot.linkedVideoCount} 个'),
+          ),
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: snapshot.completionRate,
+            color: tokens.accentFill,
+            backgroundColor: tokens.surfaceSubtle,
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '按时完成 $plannedCompleted 次 · 提前结束 $plannedEndedEarly 次 · '
+            '打断 ${snapshot.interruptionCount} 次'
+            '${freeCount == 0 ? '' : ' · 自由正计时 $freeCount 次'}',
+            style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          for (var index = 0; index < insights.length; index += 2) ...[
+            if (index > 0) const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: _buildInsightMetric(insights[index])),
+                const SizedBox(width: 8),
+                Expanded(child: _buildInsightMetric(insights[index + 1])),
               ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 将一项分析数值放入弱表面，长文字可以换行。
+  Widget _buildInsightMetric((String, String) item) {
+    final (label, value) = item;
+    final tokens = V7ThemeTokens.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: tokens.surfaceSubtle,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+            Text(
+              value,
+              style: v7TabularFiguresStyle(
+                const TextStyle(fontWeight: FontWeight.w600),
+              ),
             ),
           ],
         ),
@@ -311,153 +372,203 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
   }
 
   /// 创建关键词、状态和排序组成的记录管理工具栏。
-  Widget _buildRecordFilters() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _buildRecordFilters({required bool wide}) {
+    final tokens = V7ThemeTokens.of(context);
+    final search = TextField(
+      key: const Key('focus-history-search'),
+      controller: _searchController,
+      decoration: InputDecoration(
+        filled: true,
+        fillColor: tokens.surfaceSubtle,
+        isDense: true,
+        hintText: '搜索目标、视频标题、分P或 BV 号',
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: _searchController.text.isEmpty
+            ? null
+            : IconButton(
+                // 清除搜索函数恢复当前时间范围内的全部记录。
+                onPressed: _searchController.clear,
+                icon: const Icon(Icons.close_rounded),
+                tooltip: '清除搜索',
+              ),
+      ),
+    );
+    final filters = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 8,
       children: <Widget>[
-        TextField(
-          key: const Key('focus-history-search'),
-          controller: _searchController,
-          decoration: InputDecoration(
-            hintText: '搜索目标、视频标题、分P或 BV 号',
-            prefixIcon: const Icon(Icons.search_rounded),
-            suffixIcon: _searchController.text.isEmpty
-                ? null
-                : IconButton(
-                    // 清除搜索函数恢复当前时间范围内的全部记录。
-                    onPressed: _searchController.clear,
-                    icon: const Icon(Icons.close_rounded),
-                    tooltip: '清除搜索',
-                  ),
+        for (final filter in _FocusRecordStatusFilter.values)
+          V7PillChip(
+            key: Key('focus-history-filter-${filter.name}'),
+            label: switch (filter) {
+              _FocusRecordStatusFilter.all => '全部',
+              _FocusRecordStatusFilter.completed => '按时完成',
+              _FocusRecordStatusFilter.endedEarly => '提前结束',
+            },
+            selected: _statusFilter == filter,
+            compact: true,
+            onTap: () => setState(() => _statusFilter = filter),
+          ),
+        PopupMenuButton<_FocusRecordOrder>(
+          key: const Key('focus-history-order'),
+          initialValue: _order,
+          tooltip: '记录排序',
+          // 排序选择函数只重排当前副本，不改变存储顺序。
+          onSelected: (_FocusRecordOrder value) =>
+              setState(() => _order = value),
+          itemBuilder: (BuildContext context) => _FocusRecordOrder.values
+              .map(
+                (_FocusRecordOrder order) => PopupMenuItem<_FocusRecordOrder>(
+                  value: order,
+                  child: Text(_orderLabel(order)),
+                ),
+              )
+              .toList(growable: false),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Icon(Icons.sort_rounded),
+                const SizedBox(width: 4),
+                Text(_orderLabel(_order)),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 10),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  FilterChip(
-                    label: const Text('全部'),
-                    selected: _statusFilter == _FocusRecordStatusFilter.all,
-                    // 全部筛选函数同时显示正常完成和提前结束记录。
-                    onSelected: (_) => setState(
-                      () => _statusFilter = _FocusRecordStatusFilter.all,
-                    ),
-                  ),
-                  FilterChip(
-                    label: const Text('按时完成'),
-                    selected:
-                        _statusFilter == _FocusRecordStatusFilter.completed,
-                    // 完成筛选函数只显示倒计时自然结束的记录。
-                    onSelected: (_) => setState(
-                      () => _statusFilter = _FocusRecordStatusFilter.completed,
-                    ),
-                  ),
-                  FilterChip(
-                    label: const Text('提前结束'),
-                    selected:
-                        _statusFilter == _FocusRecordStatusFilter.endedEarly,
-                    // 提前结束筛选函数只显示用户主动停止的记录。
-                    onSelected: (_) => setState(
-                      () => _statusFilter = _FocusRecordStatusFilter.endedEarly,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            PopupMenuButton<_FocusRecordOrder>(
-              key: const Key('focus-history-order'),
-              initialValue: _order,
-              tooltip: '记录排序',
-              // 排序选择函数只重排当前副本，不改变存储顺序。
-              onSelected: (_FocusRecordOrder value) =>
-                  setState(() => _order = value),
-              itemBuilder: (BuildContext context) => _FocusRecordOrder.values
-                  .map(
-                    (_FocusRecordOrder order) =>
-                        PopupMenuItem<_FocusRecordOrder>(
-                          value: order,
-                          child: Text(_orderLabel(order)),
-                        ),
-                  )
-                  .toList(growable: false),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    const Icon(Icons.sort_rounded),
-                    const SizedBox(width: 4),
-                    Text(_orderLabel(_order)),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
       ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          wide &&
+              constraints.maxWidth >= 760 &&
+              MediaQuery.textScalerOf(context).scale(14) <= 18
+          ? Row(
+              children: [
+                Expanded(child: search),
+                const SizedBox(width: 16),
+                filters,
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [search, filters],
+            ),
     );
   }
 
   /// 创建单条记录卡片，包括来源视频、实际时长、状态和删除入口。
   Widget _buildHistoryCard(
     FocusTimerController controller,
-    FocusSession session,
-  ) {
+    FocusSession session, {
+    required bool wide,
+  }) {
+    final tokens = V7ThemeTokens.of(context);
     final bool completed = session.status == FocusSessionStatus.completed;
-    final String? sourceTitle = session.sourceVideoTitle;
+    final free = session.mode == FocusSessionMode.free;
+    final sourceTitle = session.sourceVideoTitle ?? session.sourceBvid;
+    final detailStyle = v7TabularFiguresStyle(
+      TextStyle(color: tokens.textSecondary, fontSize: 12),
+    );
+    // 视频入口和旧版整行入口共用同一书签回看行为。
+    void openVideo() => unawaited(FocusVideoLauncher.open(context, session));
+    final course = sourceTitle == null
+        ? null
+        : Text(
+            '视频：$sourceTitle'
+            '${session.sourcePartPageNumber == null ? '' : ' · P${session.sourcePartPageNumber}'}'
+            '${session.sourcePartTitle == null ? '' : ' ${session.sourcePartTitle}'}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: detailStyle.copyWith(
+              color: session.hasBrowsableVideo ? tokens.accentText : null,
+            ),
+          );
+    final courseLink = course == null
+        ? null
+        : session.hasBrowsableVideo
+        ? TextButton.icon(
+            key: Key('open-focus-history-video-${session.id}'),
+            onPressed: openVideo,
+            icon: const Icon(Icons.play_circle_outline_rounded, size: 16),
+            label: course,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          )
+        : course;
+    final metrics = Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        V7PillChip(
+          compact: true,
+          label: switch (session.mode) {
+            FocusSessionMode.legacy => '连续计时',
+            FocusSessionMode.part => '按本 P',
+            FocusSessionMode.pomodoro => '番茄',
+            FocusSessionMode.free => '自由正计时',
+          },
+        ),
+        V7PillChip(
+          compact: true,
+          selected: true,
+          label: _formatDuration(session.accumulatedFocusDuration),
+        ),
+      ],
+    );
     return Card(
       key: Key('focus-history-${session.id}'),
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: wide ? tokens.surface : tokens.surfaceSubtle,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        // 记录点击函数查询关联 BV 并恢复到对应分P；无关联记录保持只读。
-        onTap: session.hasBrowsableVideo
-            ? () => unawaited(FocusVideoLauncher.open(context, session))
-            : null,
+        onTap: session.hasBrowsableVideo ? openVideo : null,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 6, 14),
+          padding: const EdgeInsets.fromLTRB(10, 8, 2, 8),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: wide
+                ? CrossAxisAlignment.center
+                : CrossAxisAlignment.start,
             children: <Widget>[
-              CircleAvatar(
-                child: Icon(
-                  completed ? Icons.check_rounded : Icons.stop_rounded,
-                ),
+              Icon(
+                completed
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.schedule_rounded,
+                color: completed ? tokens.success : tokens.accentText,
+                size: 18,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               Expanded(
+                flex: 4,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
                       session.goal,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${completed ? '按时完成' : '提前结束'} · '
-                      '${_formatDuration(session.accumulatedFocusDuration)} / '
-                      '${_formatDuration(session.plannedDuration)}',
+                      '${_formatDateTime(session.finishedAt)} · '
+                      '${free
+                          ? '已结束'
+                          : completed
+                          ? '按时完成'
+                          : '提前结束'}'
+                      '${free ? '' : ' · 计划 ${_formatDuration(session.plannedDuration)}'}',
+                      style: detailStyle,
                     ),
-                    const SizedBox(height: 3),
-                    Text(_formatDateTime(session.finishedAt)),
-                    if (sourceTitle != null) ...<Widget>[
-                      const SizedBox(height: 6),
-                      Text(
-                        '视频：$sourceTitle'
-                        '${session.sourcePartPageNumber == null ? '' : ' · P${session.sourcePartPageNumber}'}'
-                        '${session.sourcePartTitle == null ? '' : ' ${session.sourcePartTitle}'}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
                     if (session.interruptions.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 6),
                       Text(
@@ -465,9 +576,7 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
                         '最近原因：${session.latestInterruptionReason}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Theme.of(context).colorScheme.tertiary,
-                        ),
+                        style: detailStyle,
                       ),
                     ],
                     if (session.terminationReason != null) ...<Widget>[
@@ -476,12 +585,23 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
                         '终止原因：${session.terminationReason}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
+                        style: detailStyle,
                       ),
+                    ],
+                    if (!wide) ...[
+                      ?courseLink,
+                      const SizedBox(height: 4),
+                      metrics,
                     ],
                   ],
                 ),
               ),
+              if (wide) ...[
+                const SizedBox(width: 12),
+                Expanded(flex: 3, child: courseLink ?? const SizedBox.shrink()),
+                const SizedBox(width: 12),
+                Expanded(flex: 3, child: metrics),
+              ],
               IconButton(
                 key: Key('delete-focus-history-${session.id}'),
                 // 删除按钮函数先要求确认，再从本机统计中移除该记录。
@@ -498,27 +618,21 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
 
   /// 创建统计范围切换器，手机单列和平板左侧概览共同复用同一份状态。
   Widget _buildRangeSelector() {
-    return SegmentedButton<FocusStatisticsRange>(
+    return Wrap(
       key: const Key('focus-statistics-range'),
-      segments: const <ButtonSegment<FocusStatisticsRange>>[
-        ButtonSegment<FocusStatisticsRange>(
-          value: FocusStatisticsRange.sevenDays,
-          label: Text('7 天'),
-        ),
-        ButtonSegment<FocusStatisticsRange>(
-          value: FocusStatisticsRange.thirtyDays,
-          label: Text('30 天'),
-        ),
-        ButtonSegment<FocusStatisticsRange>(
-          value: FocusStatisticsRange.all,
-          label: Text('全部'),
-        ),
+      spacing: 8,
+      children: [
+        for (final range in FocusStatisticsRange.values)
+          V7PillChip(
+            label: switch (range) {
+              FocusStatisticsRange.sevenDays => '近 7 天',
+              FocusStatisticsRange.thirtyDays => '近 30 天',
+              FocusStatisticsRange.all => '全部',
+            },
+            selected: _range == range,
+            onTap: () => setState(() => _range = range),
+          ),
       ],
-      selected: <FocusStatisticsRange>{_range},
-      // 范围切换函数同时更新指标、趋势和记录列表。
-      onSelectionChanged: (Set<FocusStatisticsRange> values) {
-        setState(() => _range = values.first);
-      },
     );
   }
 
@@ -538,12 +652,14 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
     );
   }
 
-  /// 组合范围、指标、趋势和完成情况，作为平板左侧的数据概览区。
+  /// 将核心指标与趋势放在历史之前，宽屏同时提供完成情况分析。
   List<Widget> _buildOverviewChildren(
     FocusTimerController controller,
-    FocusStatisticsSnapshot snapshot,
-  ) {
+    FocusStatisticsSnapshot snapshot, {
+    required bool wide,
+  }) {
     final Widget? activeSessionCard = _buildActiveSessionCard(controller);
+    final trend = _FocusTrendCard(snapshot: snapshot, compact: !wide);
     return <Widget>[
       _buildRangeSelector(),
       if (activeSessionCard != null) ...<Widget>[
@@ -551,97 +667,96 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
         activeSessionCard,
       ],
       const SizedBox(height: 12),
-      _buildMetricBoard(snapshot),
+      _buildMetricBoard(snapshot, wide: wide),
       const SizedBox(height: 12),
-      _FocusTrendCard(snapshot: snapshot),
-      const SizedBox(height: 12),
-      _buildInsightCard(snapshot),
-    ];
-  }
-
-  /// 组合记录标题、搜索筛选和记录卡，作为平板右侧的独立管理区。
-  List<Widget> _buildHistoryChildren(
-    FocusTimerController controller,
-    List<FocusSession> visibleHistory,
-  ) {
-    return <Widget>[
-      Row(
-        children: <Widget>[
-          const Expanded(
-            child: Text(
-              '专注记录管理',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-            ),
-          ),
-          Text('${visibleHistory.length} 条'),
-        ],
-      ),
-      const SizedBox(height: 10),
-      _buildRecordFilters(),
-      const SizedBox(height: 10),
-      if (visibleHistory.isEmpty)
-        const Card(
-          key: Key('empty-focus-history'),
-          child: Padding(
-            padding: EdgeInsets.all(28),
-            child: Center(child: Text('当前条件下没有专注记录')),
+      if (wide)
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(flex: 7, child: trend),
+              const SizedBox(width: 12),
+              Expanded(flex: 5, child: _buildInsightCard(snapshot)),
+            ],
           ),
         )
       else
-        ...visibleHistory.map(
-          (FocusSession session) => _buildHistoryCard(controller, session),
-        ),
+        trend,
     ];
   }
 
-  /// 根据页面实际宽度选择手机单列或平板双栏，并让平板两栏可以独立滚动。
+  /// 把搜索、筛选和全部历史记录放进概览下方的全宽陶瓷卡。
+  Widget _buildHistoryPane(
+    FocusTimerController controller,
+    List<FocusSession> visibleHistory, {
+    required bool wide,
+  }) {
+    final tokens = V7ThemeTokens.of(context);
+    return V7CeramicCard(
+      key: const Key('focus-statistics-history-pane'),
+      padding: EdgeInsets.all(wide ? 16 : 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          V7SectionHeader(
+            title: '本机专注历史记录',
+            icon: Icons.history_rounded,
+            trailing: Text(
+              '${visibleHistory.length} 条',
+              style: v7TabularFiguresStyle(
+                TextStyle(color: tokens.textSecondary),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildRecordFilters(wide: wide),
+          const SizedBox(height: 10),
+          if (visibleHistory.isEmpty)
+            const Padding(
+              key: Key('empty-focus-history'),
+              padding: EdgeInsets.symmetric(vertical: 22),
+              child: Center(child: Text('当前条件下没有专注记录')),
+            )
+          else
+            for (var index = 0; index < visibleHistory.length; index++) ...[
+              if (index > 0)
+                if (wide)
+                  Divider(height: 1, color: tokens.border)
+                else
+                  const SizedBox(height: 8),
+              _buildHistoryCard(controller, visibleHistory[index], wide: wide),
+            ],
+        ],
+      ),
+    );
+  }
+
+  /// 两种宽度都按概览、历史的顺序在同一滚动区展示。
   Widget _buildResponsiveContent(
     FocusTimerController controller,
     FocusStatisticsSnapshot snapshot,
     List<FocusSession> visibleHistory,
   ) {
-    final List<Widget> overview = _buildOverviewChildren(controller, snapshot);
-    final List<Widget> history = _buildHistoryChildren(
-      controller,
-      visibleHistory,
-    );
     return LayoutBuilder(
-      // 宽度判断函数只读取当前窗口约束，未来 Windows 调整窗口大小时也会自动重排。
       builder: (BuildContext context, BoxConstraints constraints) {
-        if (constraints.maxWidth < AdaptiveLayout.workspaceBreakpoint) {
-          return ListView(
-            key: const Key('focus-statistics-list'),
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: <Widget>[
-              ...overview,
-              const SizedBox(height: 22),
-              ...history,
-            ],
-          );
-        }
-        return Row(
-          key: const Key('focus-statistics-wide-layout'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Expanded(
-              flex: 6,
-              child: ListView(
-                key: const Key('focus-statistics-overview-pane'),
-                primary: false,
-                padding: const EdgeInsets.fromLTRB(16, 8, 14, 32),
-                children: overview,
+        final wide = constraints.maxWidth >= AdaptiveLayout.workspaceBreakpoint;
+        return ListView(
+          key: wide
+              ? const Key('focus-statistics-wide-layout')
+              : const Key('focus-statistics-list'),
+          padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 8, wide ? 24 : 16, 24),
+          children: [
+            Column(
+              key: const Key('focus-statistics-overview-pane'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _buildOverviewChildren(
+                controller,
+                snapshot,
+                wide: wide,
               ),
             ),
-            const VerticalDivider(width: 1),
-            Expanded(
-              flex: 5,
-              child: ListView(
-                key: const Key('focus-statistics-history-pane'),
-                primary: false,
-                padding: const EdgeInsets.fromLTRB(14, 8, 16, 32),
-                children: history,
-              ),
-            ),
+            const SizedBox(height: 16),
+            _buildHistoryPane(controller, visibleHistory, wide: wide),
           ],
         );
       },
@@ -652,21 +767,39 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
   @override
   Widget build(BuildContext context) {
     final FocusTimerController controller = _controller(context);
+    final tokens = V7ThemeTokens.of(context);
+    final wide =
+        MediaQuery.sizeOf(context).width >= AdaptiveLayout.workspaceBreakpoint;
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) => Scaffold(
+        backgroundColor: tokens.bg,
         appBar: AppBar(
+          backgroundColor: tokens.bg,
           title: const Text('专注数据'),
           actions: <Widget>[
-            IconButton(
-              key: const Key('share-focus-statistics'),
-              // 统计分享按钮函数按当前范围生成高清分享图预览。
-              onPressed: controller.isReady
-                  ? () => _shareStatistics(controller)
-                  : null,
-              icon: const Icon(Icons.ios_share_rounded),
-              tooltip: '分享专注统计',
-            ),
+            if (wide)
+              Tooltip(
+                message: '分享专注统计',
+                child: TextButton.icon(
+                  key: const Key('share-focus-statistics'),
+                  onPressed: controller.isReady
+                      ? () => _shareStatistics(controller)
+                      : null,
+                  icon: const Icon(Icons.ios_share_rounded, size: 18),
+                  label: const Text('分享冻结卡片'),
+                ),
+              )
+            else
+              IconButton(
+                key: const Key('share-focus-statistics'),
+                // 统计分享按钮函数按当前范围生成高清分享图预览。
+                onPressed: controller.isReady
+                    ? () => _shareStatistics(controller)
+                    : null,
+                icon: const Icon(Icons.ios_share_rounded),
+                tooltip: '分享专注统计',
+              ),
             IconButton(
               key: const Key('clear-focus-history'),
               // 清空按钮函数弹出统一管理确认框，活动计时始终保留。
@@ -692,6 +825,7 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
     );
   }
 
+  /// 用同一个当前时间生成统计快照与当前范围的历史记录。
   Widget _buildStatisticsBody(FocusTimerController controller) {
     final DateTime now = DateTime.now();
     final FocusStatisticsSnapshot snapshot = FocusStatisticsCalculator.build(
@@ -707,6 +841,7 @@ class _FocusStatisticsPageState extends State<FocusStatisticsPage> {
     return _buildResponsiveContent(controller, snapshot, visibleHistory);
   }
 
+  /// 释放历史搜索字段使用的控制器与监听器。
   @override
   void dispose() {
     _searchController
@@ -735,80 +870,43 @@ class _FocusMetricCard extends StatelessWidget {
   /// 创建单项指标卡的视觉布局。
   @override
   Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
     return SizedBox(
       width: width,
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Icon(icon, color: Theme.of(context).colorScheme.primary),
-              const SizedBox(height: 12),
-              Text(label, style: Theme.of(context).textTheme.bodyMedium),
-              const SizedBox(height: 4),
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 使用自适应折线图绘制最近 7 天或 30 天的每日专注趋势。
-class _FocusTrendCard extends StatelessWidget {
-  /// 创建读取统计快照的趋势卡片。
-  const _FocusTrendCard({required this.snapshot});
-
-  final FocusStatisticsSnapshot snapshot;
-
-  /// 创建随卡片宽度伸缩的折线图，全部范围仍展示最近 30 天趋势。
-  @override
-  Widget build(BuildContext context) {
-    final int maximumMilliseconds = snapshot.dailyTrend.fold<int>(
-      0,
-      (int current, FocusDailyStatistic item) =>
-          item.focusedDuration.inMilliseconds > current
-          ? item.focusedDuration.inMilliseconds
-          : current,
-    );
-    final bool sevenDay = snapshot.dailyTrend.length == 7;
-    return Card(
-      key: const Key('focus-trend-card'),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
+      child: V7CeramicCard(
+        padding: const EdgeInsets.all(12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              sevenDay ? '近 7 天趋势' : '近 30 天趋势',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tokens.accentSoft,
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(icon, size: 15, color: tokens.accentText),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
-              snapshot.range == FocusStatisticsRange.all
-                  ? '全部指标使用完整历史，趋势图展示最近 30 天'
-                  : '折线表示每天实际投入的专注时间',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              key: const Key('focus-trend-line-chart'),
-              height: 170,
-              child: CustomPaint(
-                painter: _FocusTrendPainter(
-                  trend: snapshot.dailyTrend,
-                  maximumMilliseconds: maximumMilliseconds,
-                  lineColor: Theme.of(context).colorScheme.primary,
-                  gridColor: Theme.of(context).colorScheme.outlineVariant,
-                  labelColor: Theme.of(context).colorScheme.onSurfaceVariant,
+              value,
+              style: v7TabularFiguresStyle(
+                TextStyle(
+                  color: tokens.text,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -819,7 +917,73 @@ class _FocusTrendCard extends StatelessWidget {
   }
 }
 
-/// 按可用尺寸计算折线点、渐变填充、网格和稀疏日期标签。
+/// 宽屏绘制柱折混合图，窄屏绘制最近七日柱状图。
+class _FocusTrendCard extends StatelessWidget {
+  /// 创建读取统计快照的趋势卡片。
+  const _FocusTrendCard({required this.snapshot, required this.compact});
+
+  final FocusStatisticsSnapshot snapshot;
+  final bool compact;
+
+  /// 创建随卡片宽度伸缩的图表，并标明实际展示的日期范围。
+  @override
+  Widget build(BuildContext context) {
+    final tokens = V7ThemeTokens.of(context);
+    final trend = compact && snapshot.dailyTrend.length > 7
+        ? snapshot.dailyTrend.sublist(snapshot.dailyTrend.length - 7)
+        : snapshot.dailyTrend;
+    final int maximumMilliseconds = trend.fold<int>(
+      0,
+      (int current, FocusDailyStatistic item) =>
+          item.focusedDuration.inMilliseconds > current
+          ? item.focusedDuration.inMilliseconds
+          : current,
+    );
+    final bool sevenDay = trend.length <= 7;
+    return V7CeramicCard(
+      key: const Key('focus-trend-card'),
+      padding: EdgeInsets.all(compact ? 12 : 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          V7SectionHeader(
+            title: compact ? '近 7 天趋势' : '每日专注分布',
+            icon: Icons.bar_chart_rounded,
+            trailing: compact
+                ? null
+                : Text(
+                    sevenDay ? '7 日' : '30 日',
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                  ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            key: const Key('focus-trend-line-chart'),
+            height: compact ? 108 : 164,
+            child: Semantics(
+              image: true,
+              label:
+                  '每日专注时长，${trend.map((day) => '${day.date.month}月${day.date.day}日 ${day.focusedDuration.inMinutes} 分钟').join('，')}',
+              child: CustomPaint(
+                painter: _FocusTrendPainter(
+                  trend: trend,
+                  maximumMilliseconds: maximumMilliseconds,
+                  lineColor: tokens.accentText,
+                  gridColor: tokens.borderStrong,
+                  labelColor: tokens.textSecondary,
+                  barColor: tokens.accentFill,
+                  showLine: !compact,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 按可用尺寸绘制每日柱条、可选折线、网格和日期标签。
 class _FocusTrendPainter extends CustomPainter {
   /// 创建一张只依赖统计数据与主题颜色的趋势图。
   const _FocusTrendPainter({
@@ -828,6 +992,8 @@ class _FocusTrendPainter extends CustomPainter {
     required this.lineColor,
     required this.gridColor,
     required this.labelColor,
+    required this.barColor,
+    required this.showLine,
   });
 
   final List<FocusDailyStatistic> trend;
@@ -835,6 +1001,8 @@ class _FocusTrendPainter extends CustomPainter {
   final Color lineColor;
   final Color gridColor;
   final Color labelColor;
+  final Color barColor;
+  final bool showLine;
 
   /// 在任意宽度上等距分布数据点，并为零数据保留可见基线。
   @override
@@ -844,7 +1012,9 @@ class _FocusTrendPainter extends CustomPainter {
     }
     final int verticalStepMinutes = _trendAxisStepMinutes(maximumMilliseconds);
     final int verticalMaximumMinutes = verticalStepMinutes * 3;
-    final TextStyle axisLabelStyle = TextStyle(color: labelColor, fontSize: 9);
+    final axisLabelStyle = v7TabularFiguresStyle(
+      TextStyle(color: labelColor, fontSize: 9),
+    );
     final TextPainter widestVerticalLabel = TextPainter(
       text: TextSpan(
         text: _formatTrendAxisDuration(verticalMaximumMinutes),
@@ -884,47 +1054,46 @@ class _FocusTrendPainter extends CustomPainter {
         ),
       );
     }
+    if (chart.width < 24) return;
+    final slotWidth = chart.width / trend.length;
+    final barWidth = (slotWidth * 0.56).clamp(1.0, 28.0);
     final List<Offset> points = List<Offset>.generate(trend.length, (
       int index,
     ) {
-      final double x = trend.length == 1
-          ? chart.center.dx
-          : chart.left + chart.width * index / (trend.length - 1);
+      final double x = chart.left + slotWidth * (index + 0.5);
       final double ratio =
           trend[index].focusedDuration.inMilliseconds /
           Duration(minutes: verticalMaximumMinutes).inMilliseconds;
       return Offset(x, chart.bottom - chart.height * ratio.clamp(0.0, 1.0));
     }, growable: false);
-    final Path linePath = Path()..moveTo(points.first.dx, points.first.dy);
-    for (final Offset point in points.skip(1)) {
-      linePath.lineTo(point.dx, point.dy);
+    final barPaint = Paint()
+      ..color = barColor.withValues(alpha: showLine ? 0.25 : 0.78);
+    for (final point in points) {
+      if (point.dy >= chart.bottom) continue;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTRB(
+            point.dx - barWidth / 2,
+            point.dy,
+            point.dx + barWidth / 2,
+            chart.bottom,
+          ),
+          const Radius.circular(3),
+        ),
+        barPaint,
+      );
     }
-    final Path areaPath = Path.from(linePath)
-      ..lineTo(points.last.dx, chart.bottom)
-      ..lineTo(points.first.dx, chart.bottom)
-      ..close();
-    final Paint areaPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: <Color>[
-          lineColor.withValues(alpha: 0.28),
-          lineColor.withValues(alpha: 0.02),
-        ],
-      ).createShader(chart);
-    canvas.drawPath(areaPath, areaPaint);
-    canvas.drawPath(
-      linePath,
-      Paint()
-        ..color = lineColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
-    );
-    final Paint pointPaint = Paint()..color = lineColor;
-    for (final Offset point in points) {
-      canvas.drawCircle(point, trend.length == 7 ? 3.5 : 2, pointPaint);
+    if (showLine) {
+      final linePath = Path()..addPolygon(points, false);
+      canvas.drawPath(
+        linePath,
+        Paint()
+          ..color = lineColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
     }
     _paintDateLabels(canvas, chart, points);
   }
@@ -940,13 +1109,15 @@ class _FocusTrendPainter extends CustomPainter {
       final TextPainter painter = TextPainter(
         text: TextSpan(
           text: '${date.month}/${date.day}',
-          style: TextStyle(color: labelColor, fontSize: 9),
+          style: v7TabularFiguresStyle(
+            TextStyle(color: labelColor, fontSize: 9),
+          ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
       final double x = (points[index].dx - painter.width / 2).clamp(
         chart.left,
-        chart.right - painter.width,
+        (chart.right - painter.width).clamp(chart.left, chart.right),
       );
       painter.paint(canvas, Offset(x, chart.bottom + 7));
     }
@@ -959,7 +1130,9 @@ class _FocusTrendPainter extends CustomPainter {
         oldDelegate.maximumMilliseconds != maximumMilliseconds ||
         oldDelegate.lineColor != lineColor ||
         oldDelegate.gridColor != gridColor ||
-        oldDelegate.labelColor != labelColor;
+        oldDelegate.labelColor != labelColor ||
+        oldDelegate.barColor != barColor ||
+        oldDelegate.showLine != showLine;
   }
 }
 

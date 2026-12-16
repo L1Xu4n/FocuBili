@@ -12,6 +12,9 @@ import '../../models/public_profile.dart';
 import '../../services/app_favorites_service.dart';
 import '../../services/bilibili_service.dart';
 import '../../services/learning_list_service.dart';
+import '../../services/offline_download_queue.dart';
+import '../../services/playback_preferences_service.dart';
+import '../common/video_offline_cache_batch_dialog.dart';
 import '../learning/learning_add_sheet.dart';
 import 'app_favorite_reorder.dart';
 import 'app_favorite_video_tile.dart';
@@ -26,6 +29,8 @@ class AppFavoriteDetailPage extends StatefulWidget {
     this.favoritesService,
     this.bilibiliService,
     this.learningService,
+    this.downloadQueue,
+    this.playbackPreferencesService,
   });
 
   /// 当前展示的软件收藏夹。
@@ -39,6 +44,10 @@ class AppFavoriteDetailPage extends StatefulWidget {
 
   /// Learning-list backend; the add sheet writes only after confirmation.
   final LearningListService? learningService;
+
+  /// 可选的本机缓存队列与默认清晰度服务。
+  final OfflineDownloadQueue? downloadQueue;
+  final PlaybackPreferencesService? playbackPreferencesService;
 
   /// 创建管理收藏项读取与移除行为的状态对象。
   @override
@@ -58,8 +67,10 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
   List<AppFavoriteItem> _visibleItems = const [];
   bool _removing = false;
   bool _reordering = false;
-  bool _addingToLearning = false;
-  bool get _busy => _removing || _reordering || _addingToLearning;
+  bool _savingSelection = false;
+
+  /// 批量操作期间锁定当前列表选择。
+  bool get _busy => _removing || _reordering || _savingSelection;
   int _loadGeneration = 0;
   int _openGeneration = 0;
 
@@ -81,6 +92,7 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
     unawaited(_loadItems());
   }
 
+  /// 切换收藏夹时作废上一组选择与异步结果。
   @override
   void didUpdateWidget(covariant AppFavoriteDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -90,7 +102,7 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
       _searchController.clear();
       _removing = false;
       _reordering = false;
-      _addingToLearning = false;
+      _savingSelection = false;
       _items = const [];
       _updateVisibleItems();
       _isLoading = true;
@@ -196,8 +208,8 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
     }
   }
 
-  /// Use the shared picker for real part IDs and optional subject folders.
-  Future<void> _addToLearning() async {
+  /// 将可见选中项交给对应分 P 选择器，并在完成后退出多选。
+  Future<void> _saveSelected({bool offlineCache = false}) async {
     if (_busy || !_selection.active) return;
     final selectedIds = {..._selection.ids};
     final selected = [
@@ -213,7 +225,8 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
     if (selected.isEmpty) return;
 
     final generation = ++_openGeneration;
-    setState(() => _addingToLearning = true);
+    setState(() => _savingSelection = true);
+    // 仅接受仍属于当前收藏夹与当前选择的结果。
     bool isCurrent() =>
         mounted &&
         generation == _openGeneration &&
@@ -221,6 +234,20 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
         _selection.ids.length == selectedIds.length &&
         _selection.ids.containsAll(selectedIds);
     try {
+      if (offlineCache) {
+        final confirmed = await VideoOfflineCacheBatchDialog.show(
+          context,
+          items: selected,
+          videoService: _bilibiliService,
+          downloadQueue: widget.downloadQueue ?? OfflineDownloadQueue.instance,
+          playbackPreferencesService:
+              widget.playbackPreferencesService ??
+              const PlaybackPreferencesService(),
+          sourceIsCurrent: isCurrent,
+        );
+        if (confirmed && isCurrent()) setState(_selection.end);
+        return;
+      }
       final result = await LearningAddSheet.showSelectedVideos(
         context,
         items: selected,
@@ -238,10 +265,12 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
             : '已添加到学习清单：$added 项${existing == 0 ? '' : '，已有 $existing 项'}',
       );
     } catch (_) {
-      if (isCurrent()) _showMessage('未能加入学习清单，请重试。');
+      if (isCurrent()) {
+        _showMessage(offlineCache ? '未能打开批量缓存，请重试。' : '未能加入学习清单，请重试。');
+      }
     } finally {
       if (mounted && generation == _openGeneration) {
-        setState(() => _addingToLearning = false);
+        setState(() => _savingSelection = false);
       }
     }
   }
@@ -420,6 +449,7 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
     );
   }
 
+  /// 为多选展示学习清单、批量缓存与移除操作。
   AppBar _buildAppBar() {
     final selecting = _selection.active;
     final canAct = !_busy && _selection.ids.isNotEmpty;
@@ -440,8 +470,16 @@ class _AppFavoriteDetailPageState extends State<AppFavoriteDetailPage> {
         if (selecting) ...[
           IconButton(
             tooltip: '添加到学习清单',
-            onPressed: canAct ? () => unawaited(_addToLearning()) : null,
+            onPressed: canAct ? () => unawaited(_saveSelected()) : null,
             icon: const Icon(Icons.playlist_add_rounded),
+          ),
+          IconButton(
+            key: const Key('app-favorite-batch-cache'),
+            tooltip: '批量缓存',
+            onPressed: canAct
+                ? () => unawaited(_saveSelected(offlineCache: true))
+                : null,
+            icon: const Icon(Icons.download_for_offline_rounded),
           ),
           IconButton(
             tooltip: '移除所选',

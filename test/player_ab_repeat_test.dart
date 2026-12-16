@@ -119,6 +119,8 @@ class AbPlayback extends FeedbackPlayback implements ListeningPlaybackService {
     VideoPart? part,
     int quality = 64,
     Duration? initialPosition,
+    PlaybackCodecPreference? codecPreference,
+    bool preferDataSaving = false,
   }) async {
     onlineOpens++;
     currentCid = (part ?? video.initialPart).cid;
@@ -177,6 +179,8 @@ class AbPlayback extends FeedbackPlayback implements ListeningPlaybackService {
 
   @override
   Future<void> setAudioOnly(bool enabled) => _mode(audio: enabled);
+  @override
+  Future<void> enableDefaultAudioOnly() => setAudioOnly(true);
   @override
   Future<void> selectQuality(int quality) => _mode(quality: quality);
   @override

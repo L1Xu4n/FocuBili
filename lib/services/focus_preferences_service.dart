@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/focus_session.dart';
+
 /// 定义读取专注设置的可替换入口，组件测试可使用内存偏好设置。
 typedef FocusSettingsPreferencesLoader = Future<SharedPreferences> Function();
 
@@ -10,17 +12,20 @@ class FocusPreferences {
     this.enableDoNotDisturb = false,
     this.hasSeenPlayerDoNotDisturbGuide = false,
     this.hasSeenBackgroundReminderGuide = false,
+    this.pauseGraceMinutes = FocusSession.defaultPauseGraceMinutes,
   });
 
   final bool enableDoNotDisturb;
   final bool hasSeenPlayerDoNotDisturbGuide;
   final bool hasSeenBackgroundReminderGuide;
+  final int pauseGraceMinutes;
 
   /// 返回只替换指定开关的新对象，设置页面不直接修改旧状态。
   FocusPreferences copyWith({
     bool? enableDoNotDisturb,
     bool? hasSeenPlayerDoNotDisturbGuide,
     bool? hasSeenBackgroundReminderGuide,
+    int? pauseGraceMinutes,
   }) {
     return FocusPreferences(
       enableDoNotDisturb: enableDoNotDisturb ?? this.enableDoNotDisturb,
@@ -28,12 +33,16 @@ class FocusPreferences {
           hasSeenPlayerDoNotDisturbGuide ?? this.hasSeenPlayerDoNotDisturbGuide,
       hasSeenBackgroundReminderGuide:
           hasSeenBackgroundReminderGuide ?? this.hasSeenBackgroundReminderGuide,
+      pauseGraceMinutes: pauseGraceMinutes ?? this.pauseGraceMinutes,
     );
   }
 }
 
 /// 在当前设备读取和保存专注设置，不收集权限状态或专注内容。
 class FocusPreferencesService {
+  static const String pauseGraceMinutesKey = 'focus.pause_grace_minutes';
+  static const List<int> pauseGraceOptions = FocusSession.pauseGraceOptions;
+
   /// 创建专注设置服务；未注入时使用真实 SharedPreferences。
   FocusPreferencesService({FocusSettingsPreferencesLoader? preferencesLoader})
     : _preferencesLoader = preferencesLoader ?? SharedPreferences.getInstance;
@@ -56,7 +65,23 @@ class FocusPreferencesService {
           preferences.getBool(_playerDoNotDisturbGuideKey) ?? false,
       hasSeenBackgroundReminderGuide:
           preferences.getBool(_backgroundReminderGuideKey) ?? false,
+      pauseGraceMinutes: FocusSession.normalizePauseGraceMinutes(
+        preferences.get(pauseGraceMinutesKey),
+      ),
     );
+  }
+
+  /// 保存受支持的缓冲档位；无效档位或写入失败返回 false。
+  Future<bool> savePauseGraceMinutes(int minutes) async {
+    if (!pauseGraceOptions.contains(minutes)) return false;
+    final preferences = await _preferencesLoader();
+    try {
+      if (await preferences.setInt(pauseGraceMinutesKey, minutes)) return true;
+    } catch (_) {
+      // SharedPreferences 可能已经更新进程内缓存，失败时重新加载。
+    }
+    await preferences.reload();
+    return false;
   }
 
   /// 保存“专注时进入勿扰模式”开关，并返回底层存储是否成功。

@@ -351,7 +351,7 @@ void main() {
       await tester.tap(find.byKey(const Key('subscription-background-switch')));
       await tester.pumpAndSettle();
       expect(service.backgroundRefreshEnabled, isTrue);
-      expect(find.textContaining('仅在应用进程运行时有效'), findsOneWidget);
+      expect(find.textContaining('应用运行或最小化时每小时检查，退出后停止'), findsOneWidget);
       expect(find.text('让每小时检查更可靠'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       service.dispose();
@@ -389,7 +389,7 @@ void main() {
       await tester.tap(find.byKey(const Key('subscription-background-switch')));
       await tester.pumpAndSettle();
       expect(service.backgroundRefreshEnabled, isFalse);
-      expect(find.textContaining('不保证每小时'), findsOneWidget);
+      expect(find.textContaining('由系统调度后台刷新'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       service.dispose();
       await tester.pump();

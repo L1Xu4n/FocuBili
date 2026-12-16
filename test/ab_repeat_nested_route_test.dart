@@ -16,6 +16,7 @@ import 'package:focubili/models/playback_preferences.dart';
 import 'package:focubili/models/video_note.dart';
 import 'package:focubili/models/video_preview.dart';
 import 'package:focubili/services/bilibili_public_content_service.dart';
+import 'package:focubili/services/course_cache_library.dart';
 import 'package:focubili/services/offline_download_queue.dart';
 
 import 'ab_repeat_capture_lifecycle_test.dart'
@@ -42,9 +43,12 @@ class NestedOfflineLibrary extends ReviewOfflineLibrary {
 
 class NestedDownloadQueue extends ChangeNotifier
     implements OfflineDownloadQueue {
+  /// Provides local libraries for both sections of the real download page.
   NestedDownloadQueue(this.library);
   @override
   final NestedOfflineLibrary library;
+  @override
+  final CourseCacheLibrary courses = CourseCacheLibrary();
   final entries = <OfflineDownloadTask>[];
 
   @override
@@ -111,6 +115,7 @@ final nestedVideo = VideoPreview(
   parts: abVideo.parts,
 );
 
+/// Mounts the player and optionally leaves a note frame capture in flight.
 Future<void> mountNested(
   WidgetTester tester,
   ReviewAbPlayback playback,
@@ -139,6 +144,7 @@ Future<void> mountNested(
   }
   final library = NestedOfflineLibrary();
   final queue = NestedDownloadQueue(library);
+  addTearDown(queue.courses.dispose);
   addTearDown(queue.dispose);
   await tester.pumpWidget(
     MaterialApp(

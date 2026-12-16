@@ -38,8 +38,10 @@ class LearningListEntry {
     required this.status,
     required this.addedAt,
     required this.updatedAt,
+    this.completedAt,
     this.sortOrder = 0,
     this.folderId,
+    this.plannedDayKey,
     this.extraFields = const {},
   });
 
@@ -79,11 +81,22 @@ class LearningListEntry {
   /// 最近一次更新进度、状态或排序的本机时间。
   final DateTime updatedAt;
 
+  /// 最近一次标为已完成的本机时间。
+  final DateTime? completedAt;
+
+  /// 旧版已完成任务没有完成时间时，使用最后更新时间。
+  DateTime? get effectiveCompletedAt => status == LearningListStatus.completed
+      ? (completedAt ?? updatedAt)
+      : null;
+
   /// 用户为学习顺序设置的数字；数值越小，未完成任务越靠前。
   final int sortOrder;
 
   /// 所属一级学科分组；空值表示未分组，不参与 BV/CID 任务身份。
   final String? folderId;
+
+  /// 所属今日待学自然日；空值表示仅保留在课程库。
+  final String? plannedDayKey;
 
   /// 前向兼容的未知 JSON 字段；移动、迁移和进度更新不丢弃其他模块的元数据。
   final Map<String, Object?> extraFields;
@@ -101,9 +114,20 @@ class LearningListEntry {
     'status',
     'addedAt',
     'updatedAt',
+    'completedAt',
     'sortOrder',
     'folderId',
+    'plannedDayKey',
   };
+
+  static final _dayKeyPattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
+  /// 验证日期格式和实际日历日期，避免将溢出的日期解析为下一个月。
+  static bool isValidPlannedDayKey(Object? value) {
+    if (value is! String || !_dayKeyPattern.hasMatch(value)) return false;
+    final date = DateTime.tryParse('${value}T00:00:00Z');
+    return date != null && date.toIso8601String().startsWith(value);
+  }
 
   /// 返回以 BV 与 CID 组成的稳定唯一标识，避免同一视频不同 P 相互覆盖。
   String get stableId => '$bvid:$partCid';
@@ -127,9 +151,13 @@ class LearningListEntry {
     LearningListStatus? status,
     DateTime? addedAt,
     DateTime? updatedAt,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
     int? sortOrder,
     String? folderId,
     bool clearFolder = false,
+    String? plannedDayKey,
+    bool clearPlannedDayKey = false,
     Map<String, Object?>? extraFields,
   }) {
     return LearningListEntry(
@@ -145,8 +173,12 @@ class LearningListEntry {
       status: status ?? this.status,
       addedAt: addedAt ?? this.addedAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
       sortOrder: sortOrder ?? this.sortOrder,
       folderId: clearFolder ? null : folderId ?? this.folderId,
+      plannedDayKey: clearPlannedDayKey
+          ? null
+          : plannedDayKey ?? this.plannedDayKey,
       extraFields: extraFields ?? this.extraFields,
     );
   }
@@ -168,8 +200,11 @@ class LearningListEntry {
       'status': status.name,
       'addedAt': addedAt.toUtc().toIso8601String(),
       'updatedAt': updatedAt.toUtc().toIso8601String(),
+      if (completedAt != null)
+        'completedAt': completedAt!.toUtc().toIso8601String(),
       'sortOrder': sortOrder,
       'folderId': ?folderId,
+      if (isValidPlannedDayKey(plannedDayKey)) 'plannedDayKey': plannedDayKey,
     };
   }
 
@@ -187,6 +222,7 @@ class LearningListEntry {
     final Object? status = json['status'];
     final Object? addedAt = json['addedAt'];
     final Object? updatedAt = json['updatedAt'];
+    final Object? completedAt = json['completedAt'];
     final Object? sortOrder = json['sortOrder'];
     if (bvid is! String ||
         title is! String ||
@@ -249,11 +285,17 @@ class LearningListEntry {
       status: parsedStatus,
       addedAt: parsedAddedAt.toLocal(),
       updatedAt: parsedUpdatedAt.toLocal(),
+      completedAt: completedAt is String
+          ? DateTime.tryParse(completedAt)?.toLocal()
+          : null,
       sortOrder: normalizedSortOrder,
       folderId:
           json['folderId'] is String &&
               (json['folderId'] as String).trim().isNotEmpty
           ? (json['folderId'] as String).trim()
+          : null,
+      plannedDayKey: isValidPlannedDayKey(json['plannedDayKey'])
+          ? json['plannedDayKey'] as String
           : null,
       extraFields: _readExtraFields(json),
     );
@@ -275,8 +317,10 @@ class LearningListEntry {
         status == other.status &&
         addedAt == other.addedAt &&
         updatedAt == other.updatedAt &&
+        completedAt == other.completedAt &&
         sortOrder == other.sortOrder &&
         folderId == other.folderId &&
+        plannedDayKey == other.plannedDayKey &&
         _extraFieldsJson == other._extraFieldsJson;
   }
 
@@ -295,8 +339,10 @@ class LearningListEntry {
     status,
     addedAt,
     updatedAt,
+    completedAt,
     sortOrder,
     folderId,
+    plannedDayKey,
     _extraFieldsJson,
   );
 

@@ -157,4 +157,58 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
   });
+
+  /// Verifies the native build reaches the label and the controller keeps its version.
+  for (final build in ['2039', '']) {
+    testWidgets('编号 Beta 使用中文版本标签，build=$build', (tester) async {
+      PackageInfo.setMockInitialValues(
+        appName: '焦点哔哩',
+        packageName: 'com.focubili.app.preview',
+        version: '2.0.0',
+        buildNumber: build,
+        buildSignature: '',
+      );
+      final controller = AppUpdateController(
+        versionProvider: const PlatformAppVersionProvider(
+          releaseChannel: 'beta',
+          releaseVersion: '2.0.0-beta.1',
+        ),
+        preferencesService: _Preferences(),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize(checkOnStart: false);
+      await tester.pumpWidget(
+        MaterialApp(home: AboutPage(controller: controller)),
+      );
+      final label = tester.widget<Text>(find.byKey(const Key('about-version')));
+      expect(
+        label.data,
+        build.isEmpty
+            ? '版本 v2.0.0 测试版（Beta 1）'
+            : '版本 v2.0.0 测试版（Beta 1 · 构建 2039）',
+      );
+      expect(
+        controller.result.currentVersion,
+        build.isEmpty ? '2.0.0-beta.1' : '2.0.0-beta.1+2039',
+      );
+      expect(find.byKey(const Key('about-build-time')), findsOneWidget);
+    });
+  }
+
+  /// Keeps stable, debug and malformed preview identifiers verbatim.
+  test('关于页其他版本格式保持原样', () {
+    for (final raw in [
+      '2.0.0+33',
+      '2.0.0-debug+33',
+      '2.0.0-beta',
+      '2.0.0-beta.0',
+      '2.0.0-beta.01',
+      '02.0.0-beta.1',
+      '2.0.0-beta.1+local',
+      '2.0.0-beta.1+',
+      '2.0.0-beta.1\n',
+    ]) {
+      expect(formatAboutVersionLabel(raw), '版本 $raw');
+    }
+  });
 }

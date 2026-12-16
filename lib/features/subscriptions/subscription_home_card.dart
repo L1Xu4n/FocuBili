@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/theme/v7_palette.dart';
+import '../../core/widgets/v7_surface.dart';
 import '../../models/subscription.dart';
 import '../../models/video_preview.dart';
 import '../../services/bilibili_service.dart';
@@ -89,6 +91,7 @@ class _SubscriptionHomeCardState extends State<SubscriptionHomeCard>
     }
   }
 
+  /// Shows the most recent visible updates and provides refresh and feed entry.
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _service,
@@ -105,45 +108,45 @@ class _SubscriptionHomeCardState extends State<SubscriptionHomeCard>
           ? visible.take(3)
           : const <SubscriptionFeedItem>[];
       final hidden = feed.length - visible.length;
-      return Card(
+      final tokens = V7ThemeTokens.of(context);
+      return V7CeramicCard(
         key: const Key('home-subscription-card'),
-        clipBehavior: Clip.antiAlias,
+        highlight: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
-              child: Row(
-                children: [
-                  const Icon(Icons.rss_feed_rounded),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '焦点订阅',
-                      style: Theme.of(context).textTheme.titleMedium,
+              child: V7SectionHeader(
+                title: '焦点订阅',
+                icon: Icons.rss_feed_rounded,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '刷新焦点订阅',
+                      onPressed: !_service.enabled || _service.refreshing
+                          ? null
+                          : () => unawaited(_service.refresh(manual: true)),
+                      icon: const Icon(Icons.refresh),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '刷新焦点订阅',
-                    onPressed: !_service.enabled || _service.refreshing
-                        ? null
-                        : () => unawaited(_service.refresh(manual: true)),
-                    icon: const Icon(Icons.refresh),
-                  ),
-                  IconButton(
-                    tooltip: '查看全部订阅更新',
-                    onPressed: _openFeed,
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
+                    IconButton(
+                      tooltip: '查看全部订阅更新',
+                      onPressed: _openFeed,
+                      icon: const Icon(Icons.chevron_right),
+                    ),
+                  ],
+                ),
               ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
                 '最近收到 · ${_service.unreadCount} 条未读',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: v7TabularFiguresStyle(
+                  Theme.of(context).textTheme.bodySmall,
+                ).copyWith(color: tokens.textMuted),
               ),
             ),
             if (_service.refreshing || _opening)

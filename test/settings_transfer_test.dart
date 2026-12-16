@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:focubili/services/settings_transfer_service.dart';
 import 'package:focubili/services/settings_runtime_adapter.dart';
+import 'package:focubili/services/app_behavior_preferences_service.dart';
 
 /// 以独立合成容器模拟事务库和图片索引，不接触机器上的实际用户目录。
 class _SyntheticRuntimeSettings implements SettingsRuntimeAdapter {
@@ -11,6 +12,7 @@ class _SyntheticRuntimeSettings implements SettingsRuntimeAdapter {
     DeviceSettingsRuntimeAdapter.enabledKey: true,
     DeviceSettingsRuntimeAdapter.notificationsKey: true,
     DeviceSettingsRuntimeAdapter.backgroundKey: true,
+    DeviceSettingsRuntimeAdapter.wifiOnlyBackgroundKey: true,
     DeviceSettingsRuntimeAdapter.imageCapacityKey: 128 * 1024 * 1024,
   };
   bool failOnce = false;
@@ -23,10 +25,18 @@ class _SyntheticRuntimeSettings implements SettingsRuntimeAdapter {
   @override
   Future<void> writeSettings(Map<String, Object?> updates) async {
     for (final entry in updates.entries) {
+      if (entry.key == DeviceSettingsRuntimeAdapter.androidMediaCapacityKey &&
+          entry.value == null &&
+          !values.containsKey(entry.key)) {
+        continue;
+      }
       values[entry.key] =
           entry.value ??
           (entry.key == DeviceSettingsRuntimeAdapter.imageCapacityKey
               ? 256 * 1024 * 1024
+              : entry.key ==
+                    DeviceSettingsRuntimeAdapter.androidMediaCapacityKey
+              ? 512 * 1024 * 1024
               : false);
       if (failOnce) {
         failOnce = false;
@@ -59,6 +69,8 @@ class _RejectOneSettingStore extends InMemorySharedPreferencesStore {
 
 /// 验证设置白名单迁移不会携带账号或误清用户内容。
 void main() {
+  const retentionKey =
+      AppBehaviorPreferencesService.learningCompletedRetentionDaysKey;
   late SettingsTransferService service;
   late _SyntheticRuntimeSettings runtime;
   setUp(() {
@@ -66,6 +78,7 @@ void main() {
     service = SettingsTransferService(runtimeAdapter: runtime);
     SharedPreferences.setMockInitialValues({
       'appearance.theme_mode': 'dark',
+      retentionKey: 7,
       'playback_preferences.long_press_speed': 2.5,
       'app_update.ignored_release':
           '["L1Xu4n/FocuBili","windows","stable","1.7.1"]',
@@ -81,9 +94,20 @@ void main() {
     final source = await service.exportSettings();
     expect(source, isNot(contains('synthetic')));
     final values = service.parseSettings(source);
+    expect(values[retentionKey], 7);
+    final changes = AppBehaviorPreferencesService.changes;
+    final initialChanges = changes.value;
     await service.resetSettings();
+    expect(changes.value, initialChanges + 1);
+    expect(
+      await AppBehaviorPreferencesService()
+          .loadLearningCompletedRetentionDays(),
+      14,
+    );
     await service.importSettings(values);
+    expect(changes.value, initialChanges + 2);
     final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getInt(retentionKey), 7);
     expect(preferences.getString('appearance.theme_mode'), 'dark');
     expect(preferences.getDouble('playback_preferences.long_press_speed'), 2.5);
     expect(
@@ -103,6 +127,7 @@ void main() {
     await service.resetSettings();
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.get('appearance.theme_mode'), isNull);
+    expect(preferences.get(retentionKey), isNull);
     expect(preferences.get('playback_preferences.long_press_speed'), isNull);
     expect(preferences.get('app_update.ignored_release'), isNull);
     expect(
@@ -171,6 +196,8 @@ void main() {
       {'app_update.ignored_release': '{"invalid":true}'},
       {'playback_preferences.double_tap_regions': '{"leftWidth":"bad"}'},
       {'dashboard.layout.home': '{"order":[1],"hidden":[]}'},
+      {'focus.pause_grace_minutes': 4},
+      {'appearance.show_unread_badge': 1},
     ]) {
       expect(
         () => service.parseSettings(
@@ -191,5 +218,26 @@ void main() {
     );
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getString('appearance.theme_mode'), 'dark');
+  });
+
+  // 新设置沿用普通 JSON 偏好往返，重置后仍可从导出恢复。
+  test('缓冲与三个外观偏好通过 JSON 白名单往返', () async {
+    const settings = {
+      'focus.pause_grace_minutes': 10,
+      'appearance.show_unread_badge': false,
+      'appearance.show_cover_progress': true,
+      'appearance.tabular_time': false,
+    };
+    await service.importSettings(settings);
+    final values = service.parseSettings(await service.exportSettings());
+    await service.resetSettings();
+    final preferences = await SharedPreferences.getInstance();
+    for (final key in settings.keys) {
+      expect(preferences.get(key), isNull);
+    }
+    await service.importSettings(values);
+    for (final entry in settings.entries) {
+      expect(preferences.get(entry.key), entry.value, reason: entry.key);
+    }
   });
 }

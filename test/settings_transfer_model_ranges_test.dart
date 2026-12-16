@@ -42,6 +42,29 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('学习清单只允许导入五种整数保留天数', () async {
+    const key = AppBehaviorPreferencesService.learningCompletedRetentionDaysKey;
+    const service = SettingsTransferService();
+    final prefs = await SharedPreferences.getInstance();
+    for (final value in [0, 3, 7, 14, 30]) {
+      final settings = service.parseSettings(_file({key: value}));
+      await service.importSettings(settings);
+      expect(prefs.getInt(key), value);
+    }
+    for (final value in [-1, 1, 15, 99, true, '7', 3.0]) {
+      expect(
+        () => service.parseSettings(_file({key: value})),
+        throwsFormatException,
+        reason: '非法保留天数 $value',
+      );
+      await expectLater(
+        service.importSettings({key: value}),
+        throwsFormatException,
+      );
+      expect(prefs.getInt(key), 30);
+    }
+  });
+
   final bad = <String, Object>{
     'playback_preferences.speeds': ['1', '0.25', '1.234'],
     'playback_preferences.long_press_speed': 5.1,
@@ -102,7 +125,7 @@ void main() {
       for (final settings in [
         <String, Object>{
           'playback_preferences.speeds': ['0.5', '1', '5', '1.23'],
-          'playback_preferences.long_press_speed': 1.0,
+          'playback_preferences.long_press_speed': 0.95,
           'playback_preferences.control_scale':
               PlaybackPreferences.minControlScale,
           'playback_preferences.subtitle_font_size':
@@ -255,7 +278,7 @@ void main() {
           ['NaN'],
           ['Infinity'],
         ],
-        'playback_preferences.long_press_speed': [0.99, 5.01, 2.1],
+        'playback_preferences.long_press_speed': [0.49, 5.01, 2.123],
         'playback_preferences.control_scale': [0.79, 2.01, 1.03],
         'playback_preferences.subtitle_font_size': [11.99, 36.01, 16.5],
         PlaybackPreferencesService.subtitleOpacityKey: [.299, 1.01, '0.8'],
@@ -410,6 +433,7 @@ void main() {
         'playback_preferences.action_animation',
         'playback_preferences.show_note_time_markers',
         'playback_preferences.two_finger_video_transform',
+        PlaybackPreferencesService.steplessPlaybackSpeedKey,
         'playback_preferences.prefer_offline_cache',
         DeviceSettingsRuntimeAdapter.enabledKey,
         DeviceSettingsRuntimeAdapter.notificationsKey,

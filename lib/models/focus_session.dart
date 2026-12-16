@@ -1,6 +1,9 @@
 /// 标识一次专注正在计时、暂停、正常完成，还是被用户主动终止。
 enum FocusSessionStatus { running, paused, completed, endedEarly }
 
+/// 区分历史连续计时、按分 P 计时、番茄倒计时和自由正计时。
+enum FocusSessionMode { legacy, part, pomodoro, free }
+
 /// 标识暂停是等待视频、视频暂停、用户手动暂停，还是应用被打断造成的。
 enum FocusPauseReason { awaitingVideo, playback, manual, interruption }
 
@@ -74,6 +77,10 @@ class FocusInterruption {
 
 /// 保存一次仅存在本机的专注会话、最近观看书签和打断记录。
 class FocusSession {
+  static const int defaultPauseGraceMinutes = 5;
+  static const List<int> pauseGraceOptions = <int>[3, 5, 10];
+  static const Duration minimumPartDuration = Duration(seconds: 10);
+
   /// 创建一条专注记录；运行状态必须提供当前计时片段的开始时间。
   const FocusSession({
     required this.id,
@@ -96,9 +103,17 @@ class FocusSession {
     this.interruptions = const <FocusInterruption>[],
     this.terminationReason,
     this.dailyFocusMilliseconds = const <String, int>{},
+    this.mode = FocusSessionMode.legacy,
+    this.targetBvid,
+    this.targetPartCid,
+    this.pauseGraceMinutes = defaultPauseGraceMinutes,
+    this.pauseGraceStartedAt,
+    this.pauseGraceDeadlineAt,
+    this.autoSuspendedByPauseTimeout = false,
+    this.totalGraceSeconds = 0,
   });
 
-  /// 创建一次专注会话；视频信息仅作为最近观看书签，不限制计时。
+  /// 创建专注会话，固定目标与最近观看书签分别保存。
   factory FocusSession.start({
     required String id,
     required String goal,
@@ -113,11 +128,18 @@ class FocusSession {
     String? sourceFramePath,
     Duration sourcePosition = Duration.zero,
     bool completeOnPartEnd = false,
+    FocusSessionMode mode = FocusSessionMode.legacy,
+    String? targetBvid,
+    int? targetPartCid,
+    int pauseGraceMinutes = defaultPauseGraceMinutes,
   }) {
+    final normalizedTarget = _optionalString(targetBvid);
     return FocusSession(
       id: id,
       goal: goal,
-      plannedDuration: plannedDuration,
+      plannedDuration: mode == FocusSessionMode.free
+          ? Duration.zero
+          : plannedDuration,
       startedAt: now,
       accumulatedFocusDuration: Duration.zero,
       currentRunStartedAt: startImmediately ? now : null,
@@ -132,7 +154,14 @@ class FocusSession {
       sourcePartTitle: sourcePartTitle,
       sourceFramePath: sourceFramePath,
       sourcePosition: sourcePosition,
-      completeOnPartEnd: completeOnPartEnd,
+      completeOnPartEnd: completeOnPartEnd || mode == FocusSessionMode.part,
+      mode: mode,
+      targetBvid: normalizedTarget,
+      targetPartCid:
+          normalizedTarget != null && targetPartCid != null && targetPartCid > 0
+          ? targetPartCid
+          : null,
+      pauseGraceMinutes: normalizePauseGraceMinutes(pauseGraceMinutes),
     );
   }
 
@@ -153,7 +182,7 @@ class FocusSession {
   final String? sourceFramePath;
   final Duration sourcePosition;
 
-  /// 兼容旧版按分P完播的历史字段；新会话恒为 false，恢复旧活动任务时清除。
+  /// 分 P 完播结算开关；控制器清除历史模式的旧开关及续时后的开关。
   final bool completeOnPartEnd;
 
   final List<FocusInterruption> interruptions;
@@ -161,6 +190,21 @@ class FocusSession {
 
   /// 按设备本地自然日保存已结算的会话专注毫秒数，键格式为 YYYY-MM-DD。
   final Map<String, int> dailyFocusMilliseconds;
+
+  final FocusSessionMode mode;
+  final String? targetBvid;
+  final int? targetPartCid;
+  final int pauseGraceMinutes;
+  final DateTime? pauseGraceStartedAt;
+  final DateTime? pauseGraceDeadlineAt;
+  final bool autoSuspendedByPauseTimeout;
+  final int totalGraceSeconds;
+
+  /// 将损坏或未设置的缓冲档位回退为默认值。
+  static int normalizePauseGraceMinutes(Object? value) =>
+      value is int && pauseGraceOptions.contains(value)
+      ? value
+      : defaultPauseGraceMinutes;
 
   /// 判断这条记录是否仍可继续、暂停、关联视频或主动终止。
   bool get isActive =>
@@ -180,31 +224,30 @@ class FocusSession {
 
   /// 使用绝对时间计算真实专注时长，暂停和后台期间不会继续增加。
   Duration elapsedAt(DateTime now) {
-    int elapsedMilliseconds = accumulatedFocusDuration.inMilliseconds;
-    if (status == FocusSessionStatus.running && currentRunStartedAt != null) {
-      elapsedMilliseconds += now
-          .difference(currentRunStartedAt!)
-          .inMilliseconds
-          .clamp(0, plannedDuration.inMilliseconds);
-    }
+    final elapsedMilliseconds =
+        accumulatedFocusDuration.inMilliseconds + _currentRunMilliseconds(now);
     return Duration(
-      milliseconds: elapsedMilliseconds.clamp(
-        0,
-        plannedDuration.inMilliseconds,
-      ),
+      milliseconds: mode == FocusSessionMode.free
+          ? elapsedMilliseconds
+          : elapsedMilliseconds.clamp(0, plannedDuration.inMilliseconds),
     );
   }
 
   /// 返回指定时刻距离计划结束还剩多久，结果永远不会小于零。
   Duration remainingAt(DateTime now) {
+    if (mode == FocusSessionMode.free) return Duration.zero;
     final int remainingMilliseconds =
         plannedDuration.inMilliseconds - elapsedAt(now).inMilliseconds;
-    return Duration(milliseconds: remainingMilliseconds.clamp(0, 1 << 31));
+    return Duration(
+      milliseconds: mode == FocusSessionMode.part
+          ? remainingMilliseconds
+          : remainingMilliseconds.clamp(0, 1 << 31),
+    );
   }
 
   /// 返回 0 到 1 之间的完成比例，供进度条、鼓励提示和统计使用。
   double progressAt(DateTime now) {
-    if (plannedDuration <= Duration.zero) {
+    if (mode == FocusSessionMode.free || plannedDuration <= Duration.zero) {
       return 0;
     }
     return (elapsedAt(now).inMilliseconds / plannedDuration.inMilliseconds)
@@ -217,8 +260,13 @@ class FocusSession {
     FocusPauseReason reason = FocusPauseReason.manual,
   }) {
     if (status != FocusSessionStatus.running) {
-      if (status == FocusSessionStatus.paused && pauseReason != reason) {
-        return _copy(pauseReason: reason, replacePauseReason: true);
+      if (status == FocusSessionStatus.paused &&
+          (pauseReason != reason || autoSuspendedByPauseTimeout)) {
+        return _copy(
+          pauseReason: reason,
+          replacePauseReason: true,
+          autoSuspendedByPauseTimeout: false,
+        );
       }
       return this;
     }
@@ -230,6 +278,8 @@ class FocusSession {
       clearRunStartedAt: true,
       pauseReason: reason,
       replacePauseReason: true,
+      clearPauseGrace: true,
+      totalGraceSeconds: _graceSecondsAt(now),
     );
   }
 
@@ -242,12 +292,46 @@ class FocusSession {
       currentRunStartedAt: now,
       status: FocusSessionStatus.running,
       clearPauseReason: true,
+      autoSuspendedByPauseTimeout: false,
     );
+  }
+
+  /// 开始一次视频暂停缓冲，保存已到达的真实计时检查点。
+  FocusSession beginPauseGraceAt(DateTime now) {
+    if (status != FocusSessionStatus.running ||
+        targetBvid == null ||
+        pauseGraceDeadlineAt != null) {
+      return this;
+    }
+    return checkpointAt(now)._copy(
+      pauseGraceStartedAt: now,
+      pauseGraceDeadlineAt: now.add(Duration(minutes: pauseGraceMinutes)),
+    );
+  }
+
+  /// 视频及时恢复播放，结算缓冲片段后连续计时。
+  FocusSession clearPauseGraceAt(DateTime now) {
+    if (pauseGraceDeadlineAt == null) return this;
+    return checkpointAt(
+      now,
+    )._copy(clearPauseGrace: true, totalGraceSeconds: _graceSecondsAt(now));
+  }
+
+  /// 超时时在截止点暂停，标记允许匹配视频的播放事件恢复。
+  FocusSession suspendForPauseTimeout() {
+    final deadline = pauseGraceDeadlineAt;
+    if (deadline == null || status != FocusSessionStatus.running) return this;
+    return pauseAt(
+      deadline,
+      reason: FocusPauseReason.playback,
+    )._copy(autoSuspendedByPauseTimeout: true);
   }
 
   /// 在活动记录的计划时长上增加一段时间，暂停状态也可以续时。
   FocusSession extendBy(Duration extension) {
-    if (!isActive || extension <= Duration.zero) {
+    if (!isActive ||
+        mode == FocusSessionMode.free ||
+        extension <= Duration.zero) {
       return this;
     }
     return _copy(plannedDuration: plannedDuration + extension);
@@ -282,15 +366,18 @@ class FocusSession {
   }
 
   /// 迁移旧活动任务的按视频计时选项；历史记录不调用此方法。
-  FocusSession asContinuousSession() => _copy(
-    completeOnPartEnd: false,
-    pauseReason:
-        pauseReason == FocusPauseReason.awaitingVideo ||
-            pauseReason == FocusPauseReason.playback
-        ? FocusPauseReason.manual
-        : pauseReason,
-    replacePauseReason: true,
-  );
+  FocusSession asContinuousSession() {
+    if (mode != FocusSessionMode.legacy || targetBvid != null) return this;
+    return _copy(
+      completeOnPartEnd: false,
+      pauseReason:
+          pauseReason == FocusPauseReason.awaitingVideo ||
+              pauseReason == FocusPauseReason.playback
+          ? FocusPauseReason.manual
+          : pauseReason,
+      replacePauseReason: true,
+    );
+  }
 
   /// 保存运行检查点，结算旧片段后从当前时刻继续，避免重启重复累计。
   FocusSession checkpointAt(DateTime now) {
@@ -351,7 +438,10 @@ class FocusSession {
       finalStatus == FocusSessionStatus.completed ||
           finalStatus == FocusSessionStatus.endedEarly,
     );
-    final Duration finalElapsed = finalStatus == FocusSessionStatus.completed
+    final usePlannedDuration =
+        finalStatus == FocusSessionStatus.completed &&
+        mode != FocusSessionMode.free;
+    final Duration finalElapsed = usePlannedDuration
         ? plannedDuration
         : elapsedAt(now);
     return _copy(
@@ -363,6 +453,9 @@ class FocusSession {
       finishedAt: now,
       clearRunStartedAt: true,
       clearPauseReason: true,
+      clearPauseGrace: true,
+      autoSuspendedByPauseTimeout: false,
+      totalGraceSeconds: _graceSecondsAt(now),
       terminationReason: terminationReason?.trim().isEmpty == true
           ? '未填写原因'
           : terminationReason?.trim(),
@@ -385,17 +478,25 @@ class FocusSession {
       clearRunStartedAt: true,
       clearPauseReason: true,
       clearTerminationReason: true,
+      clearPauseGrace: true,
+      autoSuspendedByPauseTimeout: false,
+      totalGraceSeconds: _graceSecondsAt(now),
     );
   }
 
   /// 把刚完成的任务重新打开并增加时长，等待用户主动继续。
   FocusSession reopenAt(DateTime now, Duration extension) {
-    if (status != FocusSessionStatus.completed || extension <= Duration.zero) {
+    if (status != FocusSessionStatus.completed ||
+        mode == FocusSessionMode.free ||
+        extension <= Duration.zero) {
       return this;
     }
+    final elapsed = mode == FocusSessionMode.part
+        ? accumulatedFocusDuration
+        : plannedDuration;
     return _copy(
-      plannedDuration: plannedDuration + extension,
-      accumulatedFocusDuration: plannedDuration,
+      plannedDuration: elapsed + extension,
+      accumulatedFocusDuration: elapsed,
       status: FocusSessionStatus.paused,
       clearFinishedAt: true,
       pauseReason: FocusPauseReason.manual,
@@ -430,6 +531,11 @@ class FocusSession {
     bool replacePauseReason = false,
     bool clearTerminationReason = false,
     bool clearSourceFrame = false,
+    DateTime? pauseGraceStartedAt,
+    DateTime? pauseGraceDeadlineAt,
+    bool clearPauseGrace = false,
+    bool? autoSuspendedByPauseTimeout,
+    int? totalGraceSeconds,
   }) {
     return FocusSession(
       id: id,
@@ -464,6 +570,19 @@ class FocusSession {
           : (terminationReason ?? this.terminationReason),
       dailyFocusMilliseconds:
           dailyFocusMilliseconds ?? this.dailyFocusMilliseconds,
+      mode: mode,
+      targetBvid: targetBvid,
+      targetPartCid: targetPartCid,
+      pauseGraceMinutes: pauseGraceMinutes,
+      pauseGraceStartedAt: clearPauseGrace
+          ? null
+          : pauseGraceStartedAt ?? this.pauseGraceStartedAt,
+      pauseGraceDeadlineAt: clearPauseGrace
+          ? null
+          : pauseGraceDeadlineAt ?? this.pauseGraceDeadlineAt,
+      autoSuspendedByPauseTimeout:
+          autoSuspendedByPauseTimeout ?? this.autoSuspendedByPauseTimeout,
+      totalGraceSeconds: totalGraceSeconds ?? this.totalGraceSeconds,
     );
   }
 
@@ -504,13 +623,7 @@ class FocusSession {
     if (status != FocusSessionStatus.running || runStart == null) {
       return Map<String, int>.unmodifiable(values);
     }
-    final int remainingMilliseconds =
-        plannedDuration.inMilliseconds -
-        accumulatedFocusDuration.inMilliseconds;
-    final int runMilliseconds = now
-        .difference(runStart)
-        .inMilliseconds
-        .clamp(0, remainingMilliseconds);
+    final int runMilliseconds = _currentRunMilliseconds(now);
     if (runMilliseconds > 0) {
       _addLocalDaySegment(
         values,
@@ -520,6 +633,39 @@ class FocusSession {
       );
     }
     return Map<String, int>.unmodifiable(values);
+  }
+
+  /// 截断超时空档与倒计时到期后的时间，自由模式只受缓冲截止限制。
+  int _currentRunMilliseconds(DateTime now) {
+    final start = currentRunStartedAt;
+    if (status != FocusSessionStatus.running || start == null) return 0;
+    final elapsed = _capAtGraceDeadline(now).difference(start).inMilliseconds;
+    if (elapsed <= 0) return 0;
+    if (mode == FocusSessionMode.free) return elapsed;
+    final remaining =
+        plannedDuration.inMilliseconds -
+        accumulatedFocusDuration.inMilliseconds;
+    return remaining <= 0 ? 0 : elapsed.clamp(0, remaining);
+  }
+
+  /// 结算缓冲秒数，避免把倒计时结束或缓冲到期之后的时间计入。
+  int _graceSecondsAt(DateTime now) {
+    final graceStart = pauseGraceStartedAt;
+    final runStart = currentRunStartedAt;
+    if (graceStart == null || runStart == null) return totalGraceSeconds;
+    var end = _capAtGraceDeadline(now);
+    if (mode != FocusSessionMode.free) {
+      final planEnd = runStart.add(plannedDuration - accumulatedFocusDuration);
+      if (end.isAfter(planEnd)) end = planEnd;
+    }
+    final seconds = end.difference(graceStart).inSeconds;
+    return totalGraceSeconds + (seconds > 0 ? seconds : 0);
+  }
+
+  /// 将进度查询或状态结算的时刻封顶在缓冲截止点。
+  DateTime _capAtGraceDeadline(DateTime now) {
+    final deadline = pauseGraceDeadlineAt;
+    return deadline != null && now.isAfter(deadline) ? deadline : now;
   }
 
   /// 将一段连续播放时间按本地午夜切开，避免暂停后恢复时丢失真实投入日期。
@@ -584,6 +730,15 @@ class FocusSession {
           .toList(growable: false),
       'terminationReason': terminationReason,
       'dailyFocusMs': dailyFocusMilliseconds,
+      if (mode != FocusSessionMode.legacy) 'mode': mode.name,
+      'targetBvid': ?targetBvid,
+      'targetPartCid': ?targetPartCid,
+      if (pauseGraceMinutes != defaultPauseGraceMinutes)
+        'pauseGraceMinutes': pauseGraceMinutes,
+      'pauseGraceStartedAt': ?pauseGraceStartedAt?.toUtc().toIso8601String(),
+      'pauseGraceDeadlineAt': ?pauseGraceDeadlineAt?.toUtc().toIso8601String(),
+      if (autoSuspendedByPauseTimeout) 'autoSuspendedByPauseTimeout': true,
+      if (totalGraceSeconds > 0) 'totalGraceSeconds': totalGraceSeconds,
     };
   }
 
@@ -598,8 +753,10 @@ class FocusSession {
     if (idValue is! String ||
         goalValue is! String ||
         plannedMsValue is! num ||
+        !plannedMsValue.isFinite ||
         startedAtValue is! String ||
         accumulatedMsValue is! num ||
+        !accumulatedMsValue.isFinite ||
         statusValue is! String) {
       return null;
     }
@@ -607,6 +764,18 @@ class FocusSession {
     final String goal = goalValue.trim();
     final int plannedMs = plannedMsValue.toInt();
     final int accumulatedMs = accumulatedMsValue.toInt();
+    final mode =
+        FocusSessionMode.values
+            .where((item) => item.name == json['mode'])
+            .firstOrNull ??
+        FocusSessionMode.legacy;
+    final bool validPlan = switch (mode) {
+      FocusSessionMode.free => plannedMs == 0,
+      FocusSessionMode.part => plannedMs > 0,
+      _ =>
+        plannedMs >= const Duration(minutes: 1).inMilliseconds &&
+            plannedMs <= const Duration(hours: 3).inMilliseconds,
+    };
     final DateTime? startedAt = DateTime.tryParse(startedAtValue);
     final DateTime? currentRunStartedAt = json['currentRunStartedAt'] is String
         ? DateTime.tryParse(json['currentRunStartedAt'] as String)
@@ -636,10 +805,9 @@ class FocusSession {
     if (id.isEmpty ||
         goal.isEmpty ||
         goal.runes.length > 60 ||
-        plannedMs < const Duration(minutes: 1).inMilliseconds ||
-        plannedMs > const Duration(hours: 3).inMilliseconds ||
+        !validPlan ||
         accumulatedMs < 0 ||
-        accumulatedMs > plannedMs ||
+        (mode != FocusSessionMode.free && accumulatedMs > plannedMs) ||
         startedAt == null ||
         status == null ||
         !runningStateValid ||
@@ -662,7 +830,9 @@ class FocusSession {
     final Object? dailyValues = json['dailyFocusMs'];
     if (dailyValues is Map) {
       for (final MapEntry<Object?, Object?> entry in dailyValues.entries) {
-        if (entry.key is! String || entry.value is! num) {
+        if (entry.key is! String ||
+            entry.value is! num ||
+            !(entry.value as num).isFinite) {
           continue;
         }
         final String key = entry.key! as String;
@@ -671,7 +841,8 @@ class FocusSession {
         if (day != null &&
             key.length == 10 &&
             milliseconds > 0 &&
-            milliseconds <= plannedMs) {
+            milliseconds <=
+                (mode == FocusSessionMode.free ? accumulatedMs : plannedMs)) {
           dailyFocusMilliseconds[key] = milliseconds;
         }
       }
@@ -683,6 +854,25 @@ class FocusSession {
     if (dailyTotal > accumulatedMs) {
       dailyFocusMilliseconds.clear();
     }
+    final targetBvid = _optionalString(json['targetBvid']);
+    final targetPartCid = json['targetPartCid'];
+    final graceMinutes = normalizePauseGraceMinutes(json['pauseGraceMinutes']);
+    final graceStart = DateTime.tryParse(
+      _optionalString(json['pauseGraceStartedAt']) ?? '',
+    )?.toLocal();
+    final graceDeadline = DateTime.tryParse(
+      _optionalString(json['pauseGraceDeadlineAt']) ?? '',
+    )?.toLocal();
+    final bool hasGrace =
+        targetBvid != null &&
+        status == FocusSessionStatus.running &&
+        graceStart != null &&
+        !graceStart.isBefore(startedAt) &&
+        graceDeadline != null &&
+        graceDeadline.isAtSameMomentAs(
+          graceStart.add(Duration(minutes: graceMinutes)),
+        );
+    final graceSeconds = json['totalGraceSeconds'];
     return FocusSession(
       id: id,
       goal: goal,
@@ -714,6 +904,23 @@ class FocusSession {
       dailyFocusMilliseconds: Map<String, int>.unmodifiable(
         dailyFocusMilliseconds,
       ),
+      mode: mode,
+      targetBvid: targetBvid,
+      targetPartCid:
+          targetBvid != null && targetPartCid is int && targetPartCid > 0
+          ? targetPartCid
+          : null,
+      pauseGraceMinutes: graceMinutes,
+      pauseGraceStartedAt: hasGrace ? graceStart : null,
+      pauseGraceDeadlineAt: hasGrace ? graceDeadline : null,
+      autoSuspendedByPauseTimeout:
+          targetBvid != null &&
+          status == FocusSessionStatus.paused &&
+          pauseReason == FocusPauseReason.playback &&
+          json['autoSuspendedByPauseTimeout'] == true,
+      totalGraceSeconds: graceSeconds is int && graceSeconds > 0
+          ? graceSeconds.clamp(0, accumulatedMs ~/ 1000)
+          : 0,
     );
   }
 

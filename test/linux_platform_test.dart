@@ -43,7 +43,7 @@ void main() {
       );
       expect(find.text('Linux 系统能力'), findsOneWidget);
       expect(find.text('登录与密钥环'), findsOneWidget);
-      expect(find.textContaining('关闭后不能自动唤醒'), findsOneWidget);
+      expect(find.textContaining('关闭后无法自动唤醒'), findsOneWidget);
     },
   );
   test(

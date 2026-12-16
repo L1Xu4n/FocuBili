@@ -27,15 +27,23 @@ mixin _PlayerViewportCoordinator
   bool _orientationSyncScheduled = false;
   bool _systemUiSyncScheduled = false;
   bool? _windowWasMaximizedBeforePlayerFullscreen;
+  final Object _windowsFullscreenToken = Object();
+  bool _windowsFullscreenTransitionInProgress = false;
   _PlayerSystemUiLayout? _pendingSystemUiLayout;
   _PlayerSystemUiLayout? _appliedSystemUiLayout;
 
   /// 判断当前是否需要 Android 的旋转与系统栏联动，桌面窗口只响应用户主动全屏。
   bool get _usesMobileViewportPolicy => _appPlatform.isMobile;
 
-  /// 在 Windows 进入播放器全屏前记录窗口化状态，退出时恢复用户原来的窗口布局。
+  /// 判断是否由 Windows Runner 切换播放器所在的原生窗口。
+  bool get _usesWindowsNativeFullscreen =>
+      _appPlatform == AppPlatform.windows &&
+      _playbackService is PlaybackVideoSurface;
+
+  /// 在 macOS 和 Linux 进入全屏前记录最大化状态。
   Future<void> _rememberDesktopWindowState() async {
     if (!_appPlatform.isDesktop ||
+        _appPlatform == AppPlatform.windows ||
         _playbackService is! PlaybackVideoSurface ||
         _windowWasMaximizedBeforePlayerFullscreen != null) {
       return;
@@ -63,45 +71,29 @@ mixin _PlayerViewportCoordinator
         : MouseCursor.defer;
   }
 
-  /// 切换 Windows 原生窗口全屏；最大化窗口先还原，避免插件保留工作区边界而无法覆盖任务栏。
+  /// 在 macOS 和 Linux 切换窗口全屏，退出时恢复先前的最大化状态。
   Future<void> _setDesktopWindowFullscreen(bool fullscreen) async {
-    if (!_appPlatform.isDesktop || _playbackService is! PlaybackVideoSurface) {
+    if (!_appPlatform.isDesktop ||
+        _appPlatform == AppPlatform.windows ||
+        _playbackService is! PlaybackVideoSurface) {
       return;
     }
     try {
       if (fullscreen && _windowWasMaximizedBeforePlayerFullscreen == true) {
         await windowManager.unmaximize();
       }
-      if (!fullscreen) {
-        await _setFullscreenProtection(false);
-      }
       await windowManager.setFullScreen(fullscreen);
-      if (fullscreen) {
-        await _setFullscreenProtection(true);
-      }
       if (!fullscreen && _windowWasMaximizedBeforePlayerFullscreen == true) {
         await windowManager.maximize();
       }
     } on MissingPluginException {
       // 组件测试或插件暂不可用时仍保留播放器内部全屏布局。
     } on PlatformException {
-      // Windows 拒绝窗口切换或窗口已经销毁时，不影响应用内播放器状态。
+      // 窗口切换失败或窗口已经销毁时，保留应用内播放器状态。
     } finally {
       if (!fullscreen) {
         _windowWasMaximizedBeforePlayerFullscreen = null;
       }
-    }
-  }
-
-  /// Keeps native edge protection optional in widget tests and releases it on exit.
-  Future<void> _setFullscreenProtection(bool enabled) async {
-    if (_appPlatform != AppPlatform.windows) return;
-    try {
-      await const WindowsExperienceService().setFullscreenProtection(enabled);
-    } on MissingPluginException {
-      // Test hosts do not have a native runner; retain the normal fullscreen path.
-    } on PlatformException {
-      // A destroyed or unavailable native window cannot hold a cursor restriction.
     }
   }
 
@@ -257,7 +249,7 @@ mixin _PlayerViewportCoordinator
     await _setFullscreen(nextFullscreen);
   }
 
-  /// 统一切换全屏布局，并区分按钮触发和设备旋转触发的方向控制行为。
+  /// 切换全屏布局和设备方向，Windows 布局等待原生窗口切换成功。
   Future<void> _setFullscreen(
     bool nextFullscreen, {
     bool updateOrientation = true,
@@ -266,8 +258,33 @@ mixin _PlayerViewportCoordinator
     if (!mounted || _fullscreen == nextFullscreen) {
       return;
     }
-    if (nextFullscreen) {
+    final bool useWindowsFullscreen = _usesWindowsNativeFullscreen;
+    if (useWindowsFullscreen) {
+      if (_windowsFullscreenTransitionInProgress) return;
+      _windowsFullscreenTransitionInProgress = true;
+      try {
+        final coordinator = WindowsFullscreenCoordinator.instance;
+        final bool applied = nextFullscreen
+            ? await coordinator.acquire(_windowsFullscreenToken)
+            : await coordinator.release(_windowsFullscreenToken);
+        if (!mounted) {
+          if (nextFullscreen && applied) {
+            unawaited(
+              coordinator.release(
+                _windowsFullscreenToken,
+                dropOwnerOnFailure: true,
+              ),
+            );
+          }
+          return;
+        }
+        if (!applied) return;
+      } finally {
+        _windowsFullscreenTransitionInProgress = false;
+      }
+    } else if (nextFullscreen) {
       await _rememberDesktopWindowState();
+      if (!mounted) return;
     }
     // The fullscreen key remounts the gesture surface, so it may not get up.
     _clearPlayerPointerForTransition();
@@ -281,7 +298,9 @@ mixin _PlayerViewportCoordinator
       _showControls = true;
     });
     _restartControlsAutoHideTimer();
-    await _setDesktopWindowFullscreen(nextFullscreen);
+    if (!useWindowsFullscreen) {
+      await _setDesktopWindowFullscreen(nextFullscreen);
+    }
     if (nextFullscreen) {
       if (updateOrientation) {
         await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
@@ -303,9 +322,16 @@ mixin _PlayerViewportCoordinator
     }
   }
 
-  /// 离开全屏后恢复手机竖屏或平板横屏，并重新启用 edge-to-edge 系统栏。
+  /// 恢复原生窗口与系统栏，手机和平板同时恢复默认方向。
   Future<void> _restoreSystemUi() async {
-    if (_fullscreen || _windowWasMaximizedBeforePlayerFullscreen != null) {
+    if (_usesWindowsNativeFullscreen) {
+      // 释放请求排在在途切换之后，销毁时也能恢复窗口。
+      await WindowsFullscreenCoordinator.instance.release(
+        _windowsFullscreenToken,
+        dropOwnerOnFailure: true,
+      );
+    } else if (_fullscreen ||
+        _windowWasMaximizedBeforePlayerFullscreen != null) {
       await _setDesktopWindowFullscreen(false);
     }
     final List<FlutterView> views = WidgetsBinding

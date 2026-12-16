@@ -16,16 +16,21 @@ import 'features/focus/focus_timer_controller.dart';
 import 'features/focus/focus_timer_scope.dart';
 import 'features/focus/focus_completion_dialog.dart';
 import 'features/onboarding/first_launch_gate.dart';
+import 'features/onboarding/preview_startup_notice_dialog.dart';
 import 'features/player/player_page.dart';
 import 'features/profile/app_theme_mode_controller.dart';
 import 'features/profile/app_text_scale_controller.dart';
 import 'core/theme/app_text_scale.dart';
 import 'features/shell/main_shell.dart';
 import 'models/focus_session.dart';
+import 'models/learning_list_entry.dart';
 import 'models/video_preview.dart';
+import 'platform/app_platform.dart';
 import 'services/app_update_service.dart';
 import 'services/bilibili_deep_link_service.dart';
 import 'services/bilibili_service.dart';
+import 'services/learning_list_service.dart';
+import 'services/visual_preferences_service.dart';
 import 'services/windows_clipboard_link_service.dart';
 
 /// 焦点哔哩的根组件，统一配置主题、路由和调试标记。
@@ -37,6 +42,7 @@ class FocuBiliApp extends StatefulWidget {
     this.appUpdateController,
     this.appThemeModeController,
     this.appTextScaleController,
+    this.visualPreferencesController,
     this.deepLinkService,
     this.incomingLinkResolver,
     this.clipboardLinkMonitor,
@@ -50,6 +56,7 @@ class FocuBiliApp extends StatefulWidget {
   final AppUpdateController? appUpdateController;
   final AppThemeModeController? appThemeModeController;
   final AppTextScaleController? appTextScaleController;
+  final VisualPreferencesController? visualPreferencesController;
   final IncomingDeepLinkService? deepLinkService;
   final BilibiliIncomingLinkResolver? incomingLinkResolver;
   final ClipboardLinkMonitor? clipboardLinkMonitor;
@@ -73,10 +80,13 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
   late final bool _ownsAppThemeModeController;
   late final AppTextScaleController _appTextScaleController;
   late final bool _ownsAppTextScaleController;
+  late final VisualPreferencesController _visualPreferencesController;
+  late final bool _ownsVisualPreferencesController;
   late final IncomingDeepLinkService _deepLinkService;
   late final BilibiliIncomingLinkResolver _incomingLinkResolver;
   late final ClipboardLinkMonitor _clipboardLinkMonitor;
   late final BilibiliService _videoService;
+  final LearningListService _learningListService = LearningListService();
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final GlobalKey<ScaffoldMessengerState> _scaffoldMessengerKey =
       GlobalKey<ScaffoldMessengerState>();
@@ -88,6 +98,9 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
   bool _pendingSubscriptionTap = false;
   String? _handledCompletionId;
   bool _completionDialogOpen = false;
+  bool _previewNoticeDialogOpen = false;
+  bool _previewNoticeShownThisSession = false;
+  String? _previewNoticeShownStableVersion;
   bool _firstLaunchReady = false;
   bool _deepLinkOpening = false;
   bool _clipboardLinkDialogOpen = false;
@@ -129,6 +142,11 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
     _appTextScaleController =
         widget.appTextScaleController ?? AppTextScaleController();
     unawaited(_appTextScaleController.initialize());
+    _ownsVisualPreferencesController =
+        widget.visualPreferencesController == null;
+    _visualPreferencesController =
+        widget.visualPreferencesController ?? VisualPreferencesController();
+    unawaited(_visualPreferencesController.initialize());
     _deepLinkService = widget.deepLinkService ?? BilibiliDeepLinkService();
     _incomingLinkResolver =
         widget.incomingLinkResolver ?? BilibiliIncomingLinkResolver();
@@ -136,8 +154,10 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
         widget.clipboardLinkMonitor ?? WindowsClipboardLinkMonitor();
     _videoService = widget.videoService ?? BilibiliVideoInfoService();
     unawaited(_initializeDeepLinks());
-    if (widget.checkForUpdatesOnStart) {
-      unawaited(_initializeUpdateCheck());
+    if (widget.checkForUpdatesOnStart ||
+        widget.appUpdateController != null ||
+        const String.fromEnvironment('FOCUBILI_RELEASE_CHANNEL') == 'beta') {
+      unawaited(_appUpdateController.initialize(checkOnStart: false));
     }
   }
 
@@ -165,7 +185,15 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _clipboardLinkMonitor.setForeground(state == AppLifecycleState.resumed);
     if (_firstLaunchReady) {
-      _subscriptions.setForeground(state == AppLifecycleState.resumed);
+      if (state == AppLifecycleState.resumed) {
+        _subscriptions.setForeground(true);
+      } else if (state == AppLifecycleState.inactive &&
+          AppPlatformDetector.current.isMobile) {
+        // 移动端拉下通知栏或短暂系统弹窗不立即中断在途订阅同步。
+        _subscriptions.scheduleBackground(delay: const Duration(seconds: 3));
+      } else {
+        _subscriptions.setForeground(false);
+      }
     }
   }
 
@@ -271,6 +299,10 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
     _subscriptions.setForeground(
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     );
+    if (widget.checkForUpdatesOnStart) {
+      unawaited(_initializeUpdateCheck());
+    }
+    unawaited(_maybeShowPreviewStartupNotice());
     if (_pendingSubscriptionTap) _handleSubscriptionTap();
     _clipboardLinkMonitor.start(
       (String text) => unawaited(_handleClipboardText(text)),
@@ -358,16 +390,31 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
       );
   }
 
-  /// 每次真实应用启动按用户开关检查一次；新版本提示会优先带上第一条简短更新内容。
+  /// 协议就绪后按冷却策略检查更新，并用未忽略的可用版本及其摘要显示提示。
   Future<void> _initializeUpdateCheck() async {
-    await _appUpdateController.initialize(checkOnStart: true);
-    if (!mounted || !_appUpdateController.hasUpdate) {
+    await _appUpdateController.initialize(checkOnStart: false);
+    await _appUpdateController.triggerStartupCheckIfNeeded();
+    if (!mounted) {
       return;
     }
-    final AppUpdateResult result = _appUpdateController.result;
-    final String updateMessage = result.releaseHighlights.isEmpty
-        ? '发现新版本 ${result.latestVersion}，可在“设置 - 关于”中查看。'
-        : '发现新版本 ${result.latestVersion}：${result.releaseHighlights.first}';
+    if (_appUpdateController.isPreviewBuild &&
+        _appUpdateController.hasNewStableRelease) {
+      unawaited(_maybeShowPreviewStartupNotice());
+    }
+    final update = _appUpdateController.availableUpdate;
+    final latestVersion = update?.latestVersion;
+    if (!mounted ||
+        !_appUpdateController.showUpdateBadge ||
+        update == null ||
+        latestVersion == null ||
+        latestVersion.isEmpty) {
+      return;
+    }
+    final String updateMessage = update.hasNewStableRelease
+        ? '发现新的正式版 ${update.availableStableVersion}，可在“设置 - 关于”中查看。'
+        : update.releaseHighlights.isEmpty
+        ? '发现新版本 $latestVersion，可在“设置 - 关于”中查看。'
+        : '发现新版本 $latestVersion：${update.releaseHighlights.first}';
     _scaffoldMessengerKey.currentState
       ?..hideCurrentSnackBar()
       ..showSnackBar(
@@ -385,6 +432,61 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
           ),
         ),
       );
+  }
+
+  /// 所有 Preview 预览版启动后弹出强调说明；若检测到新正式版，则同步提示并支持跳转检查更新。
+  Future<void> _maybeShowPreviewStartupNotice() async {
+    if (!mounted || !_firstLaunchReady || _previewNoticeDialogOpen) {
+      return;
+    }
+    if (!widget.checkForUpdatesOnStart &&
+        widget.appUpdateController == null &&
+        const String.fromEnvironment('FOCUBILI_RELEASE_CHANNEL') != 'beta') {
+      return;
+    }
+    if (!_appUpdateController.loaded) {
+      await _appUpdateController.initialize(checkOnStart: false);
+    }
+    if (!mounted ||
+        !_firstLaunchReady ||
+        _previewNoticeDialogOpen ||
+        !_appUpdateController.isPreviewBuild) {
+      return;
+    }
+    final String? stableVersion = _appUpdateController.availableStableVersion;
+    if (_previewNoticeShownThisSession &&
+        (stableVersion == null ||
+            stableVersion == _previewNoticeShownStableVersion)) {
+      return;
+    }
+    final bool shouldShow = await const PreviewStartupNoticePreferences()
+        .shouldShowToday(
+          now: DateTime.now(),
+          availableStableVersion: stableVersion,
+        );
+    final BuildContext? dialogContext = _navigatorKey.currentContext;
+    if (!mounted ||
+        !shouldShow ||
+        _previewNoticeDialogOpen ||
+        dialogContext == null ||
+        !dialogContext.mounted) {
+      return;
+    }
+    _previewNoticeDialogOpen = true;
+    _previewNoticeShownThisSession = true;
+    _previewNoticeShownStableVersion = stableVersion;
+    try {
+      final PreviewStartupNoticeAction action =
+          await showPreviewStartupNoticeDialog(
+            dialogContext,
+            updateController: _appUpdateController,
+          );
+      if (mounted && action == PreviewStartupNoticeAction.openUpdateCheck) {
+        await _navigatorKey.currentState?.pushNamed(AppRoutes.about);
+      }
+    } finally {
+      _previewNoticeDialogOpen = false;
+    }
   }
 
   /// 监听正常完成记录，并在根导航器就绪后只显示一次庆祝弹窗。
@@ -405,20 +507,70 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
     });
   }
 
-  /// 显示全局完成礼花；用户选择续时后重新打开同一条任务。
+  /// 显示全局结算卡；支持勾选学习清单完成、继续专注五分钟或进入短暂休息。
   Future<void> _showCompletionDialog(FocusSession session) async {
     final BuildContext? navigatorContext = _navigatorKey.currentContext;
     if (!mounted || navigatorContext == null || _completionDialogOpen) {
       return;
     }
     _completionDialogOpen = true;
-    final Duration? extension = await showFocusCompletionDialog(
+    LearningListEntry? linkedEntry;
+    try {
+      final String? bvid = session.targetBvid ?? session.sourceBvid;
+      final int? partCid = session.targetPartCid ?? session.sourcePartCid;
+      if (bvid != null && bvid.isNotEmpty) {
+        final List<LearningListEntry> entries = await _learningListService
+            .loadEntries();
+        for (final LearningListEntry entry in entries) {
+          if (entry.bvid == bvid &&
+              (partCid == null || entry.partCid == partCid)) {
+            linkedEntry = entry;
+            break;
+          }
+        }
+      }
+    } catch (_) {
+      linkedEntry = null;
+    }
+    if (!mounted || !navigatorContext.mounted) {
+      _completionDialogOpen = false;
+      return;
+    }
+    final String? linkedPartLabel = linkedEntry == null
+        ? null
+        : linkedEntry.partTitle.isNotEmpty
+        ? 'P${linkedEntry.partPageNumber} ${linkedEntry.partTitle}'
+        : linkedEntry.title;
+    final FocusSettlementResult? result = await showFocusSettlementDialog(
       navigatorContext,
       session,
+      hasLearningEntry: linkedEntry != null,
+      linkedPartLabel: linkedPartLabel,
     );
     _completionDialogOpen = false;
-    if (extension != null) {
-      await _focusTimerController.extendCompletedFocus(extension);
+    if (result == null) {
+      return;
+    }
+    if (result.markLearningEntryCompleted && linkedEntry != null) {
+      try {
+        await _learningListService.setEntryStatus(
+          linkedEntry.stableId,
+          LearningListStatus.completed,
+        );
+      } catch (_) {}
+    }
+    if (result.action == FocusSettlementAction.extend &&
+        result.extendDuration != null) {
+      await _focusTimerController.extendCompletedFocus(result.extendDuration!);
+    } else if (result.action == FocusSettlementAction.rest && mounted) {
+      _scaffoldMessengerKey.currentState
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('休息 5 分钟，放松一下眼睛再继续学习。'),
+            duration: Duration(seconds: 4),
+          ),
+        );
     }
   }
 
@@ -445,17 +597,20 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
       builder: (BuildContext context, Widget? child) {
         return AppTextScale(
           controller: _appTextScaleController,
-          child: AppThemeModeScope(
-            controller: _appThemeModeController,
-            child: AppUpdateScope(
-              controller: _appUpdateController,
-              child: FocusTimerScope(
-                controller: _focusTimerController,
-                child: AnnotatedRegion<SystemUiOverlayStyle>(
-                  value: AppTheme.systemOverlayStyle(
-                    Theme.of(context).brightness,
+          child: VisualPreferencesScope(
+            controller: _visualPreferencesController,
+            child: AppThemeModeScope(
+              controller: _appThemeModeController,
+              child: AppUpdateScope(
+                controller: _appUpdateController,
+                child: FocusTimerScope(
+                  controller: _focusTimerController,
+                  child: AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: AppTheme.systemOverlayStyle(
+                      Theme.of(context).brightness,
+                    ),
+                    child: child ?? const SizedBox.shrink(),
                   ),
-                  child: child ?? const SizedBox.shrink(),
                 ),
               ),
             ),
@@ -489,6 +644,9 @@ class _FocuBiliAppState extends State<FocuBiliApp> with WidgetsBindingObserver {
     }
     _deepLinkService.dispose();
     if (_ownsAppTextScaleController) _appTextScaleController.dispose();
+    if (_ownsVisualPreferencesController) {
+      _visualPreferencesController.dispose();
+    }
     super.dispose();
   }
 }

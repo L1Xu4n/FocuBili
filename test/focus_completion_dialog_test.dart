@@ -52,4 +52,103 @@ void main() {
 
     expect(selectedExtension, const Duration(minutes: 5));
   });
+
+  /// 自然完成时预勾关联清单，手动提交才返回动作。
+  testWidgets('新版结算默认勾选自然完成的清单项', (tester) async {
+    final session = _finishedSession(FocusSessionStatus.completed);
+    FocusSettlementResult? result;
+    await tester.pumpWidget(
+      _settlementHost((context) async {
+        result = await showFocusSettlementDialog(
+          context,
+          session,
+          hasLearningEntry: true,
+          linkedPartLabel: 'Flutter 入门 · P2 状态管理',
+          canOpenNextPart: true,
+        );
+      }),
+    );
+    await tester.tap(find.text('打开结算'));
+    await tester.pumpAndSettle();
+    final checkbox = find.byKey(const Key('settlement-mark-done-checkbox'));
+    expect(tester.widget<CheckboxListTile>(checkbox).value, isTrue);
+    expect(find.text('Flutter 入门 · P2 状态管理'), findsOneWidget);
+    expect(find.text('12 分 15 秒'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 10));
+    expect(result, isNull);
+    await tester.tap(find.byKey(const Key('settlement-next-part')));
+    await tester.pumpAndSettle();
+    expect(result?.action, FocusSettlementAction.nextPart);
+    expect(result?.extendDuration, isNull);
+    expect(result?.markLearningEntryCompleted, isTrue);
+
+    await tester.tap(find.text('打开结算'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('extend-completed-focus')));
+    await tester.pumpAndSettle();
+    expect(result?.action, FocusSettlementAction.extend);
+    expect(result?.extendDuration, const Duration(minutes: 5));
+    expect(result?.markLearningEntryCompleted, isFalse);
+  });
+
+  /// 提前结束时默认不勾，可以主动勾选后返回休息动作。
+  testWidgets('提前结束的清单勾选随休息动作返回', (tester) async {
+    FocusSettlementResult? result;
+    final session = _finishedSession(FocusSessionStatus.endedEarly);
+    await tester.pumpWidget(
+      _settlementHost((context) async {
+        result = await showFocusSettlementDialog(
+          context,
+          session,
+          hasLearningEntry: true,
+        );
+      }),
+    );
+    await tester.tap(find.text('打开结算'));
+    await tester.pumpAndSettle();
+    final checkbox = find.byKey(const Key('settlement-mark-done-checkbox'));
+    expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
+    expect(find.byKey(const Key('focus-completion-confetti')), findsNothing);
+    await tester.tap(checkbox);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('rest-after-focus')));
+    await tester.pumpAndSettle();
+    expect(result?.action, FocusSettlementAction.rest);
+    expect(result?.extendDuration, isNull);
+    expect(result?.markLearningEntryCompleted, isTrue);
+  });
+}
+
+/// 构造实际时长与计划不同的结算记录。
+FocusSession _finishedSession(FocusSessionStatus status) {
+  final start = DateTime(2026, 12, 1, 9);
+  final session = FocusSession.start(
+    id: 'settlement-${status.name}',
+    goal: '复习状态管理',
+    plannedDuration: const Duration(minutes: 25),
+    mode: FocusSessionMode.part,
+    now: start,
+    sourceVideoTitle: 'Flutter 入门',
+    sourcePartPageNumber: 2,
+    sourcePartTitle: '状态管理',
+  );
+  final end = start.add(const Duration(minutes: 12, seconds: 15));
+  return status == FocusSessionStatus.completed
+      ? session.finishAtPartEnd(end)
+      : session.finishAt(end, finalStatus: status);
+}
+
+/// 用真实导航器打开新版结算，对照弹窗的返回值。
+Widget _settlementHost(Future<void> Function(BuildContext) open) {
+  return MaterialApp(
+    home: Builder(
+      builder: (context) => Scaffold(
+        body: FilledButton(
+          onPressed: () => open(context),
+          child: const Text('打开结算'),
+        ),
+      ),
+    ),
+  );
 }

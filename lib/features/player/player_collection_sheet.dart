@@ -7,19 +7,28 @@ class _CollectionPickerSheet extends StatefulWidget {
     required this.collection,
     required this.currentBvid,
     required this.watchHistoryByBvid,
-    required this.learningListService,
-    required this.resolveLearningSelection,
-    required this.onLearningSaved,
+    required this.ownerName,
+    required this.learningMembership,
+    required this.onAddLearning,
+    required this.batchActions,
+    required this.onBatchFinished,
+    required this.sourceIsCurrent,
+    this.bilibiliSubscription,
+    this.onToggleBilibiliSubscription,
   });
 
   final VideoCollection collection;
   final String currentBvid;
   final Map<String, WatchHistoryEntry> watchHistoryByBvid;
 
-  final LearningListService learningListService;
-  final Future<LearningPartSelection> Function(VideoCollectionEntry)
-  resolveLearningSelection;
-  final VoidCallback onLearningSaved;
+  final String ownerName;
+  final ValueListenable<Set<String>> learningMembership;
+  final Future<void> Function(BuildContext, String) onAddLearning;
+  final VideoBatchActions batchActions;
+  final Future<void> Function() onBatchFinished;
+  final bool Function() sourceIsCurrent;
+  final ValueListenable<_CollectionSubscription>? bilibiliSubscription;
+  final Future<bool> Function()? onToggleBilibiliSubscription;
 
   /// 创建保存搜索文字、排序选项和滚动位置的面板状态。
   @override
@@ -35,77 +44,41 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
   String _keyword = '';
   bool _selecting = false;
   bool _saving = false;
-  bool _confirming = false;
-  int _draftGeneration = 0;
-  int _initialTaskCount = 0;
-  Map<String, Set<String>>? _initialLearningIds;
   Set<String> _selectedBvids = {};
   Set<String> _beforeDrag = {};
-  String? _learningError;
-  String? _learningNotice;
 
-  bool get _canChangeSelection =>
-      _initialLearningIds != null && !_saving && !_confirming;
+  /// 多选时允许勾选，直到统一保存流程结束。
+  bool get _canChangeSelection => _selecting && !_saving;
 
-  Future<void> _startLearningSelection(VideoCollectionEntry entry) async {
+  /// 长按预选当前行，工具栏入口从空选择开始。
+  void _startSelection([String? bvid]) {
     if (_selecting) return;
-    final generation = ++_draftGeneration;
-    final wasFiltered = _keyword.trim().isNotEmpty;
     FocusScope.of(context).unfocus();
-    _searchController.clear();
     setState(() {
-      _keyword = '';
       _selecting = true;
-      _learningError = null;
-      _learningNotice = null;
-    });
-    if (wasFiltered) _locateVideo(entry.bvid, animated: false);
-
-    final learning = widget.learningListService;
-    final entries = await learning.loadEntries();
-    if (!mounted || generation != _draftGeneration) return;
-    if (learning.readFailed) {
-      setState(() => _learningError = '无法读取学习清单，请取消后重试。');
-      return;
-    }
-    final collectionBvids = widget.collection.entries
-        .map((e) => e.bvid)
-        .toSet();
-    final ids = <String, Set<String>>{};
-    for (final task in entries) {
-      if (collectionBvids.contains(task.bvid)) {
-        (ids[task.bvid] ??= <String>{}).add(task.stableId);
-      }
-    }
-    setState(() {
-      _initialTaskCount = entries.length;
-      _initialLearningIds = ids;
-      _selectedBvids = {...ids.keys, entry.bvid};
+      if (bvid != null) _selectedBvids.add(bvid);
     });
   }
 
-  void _endLearningSelection({String? notice}) {
-    ++_draftGeneration;
+  /// 退出多选并清除本次勾选。
+  void _endSelection() {
     setState(() {
       _selecting = false;
-      _saving = false;
-      _initialLearningIds = null;
       _selectedBvids.clear();
       _beforeDrag.clear();
-      _learningError = null;
-      _learningNotice = notice;
     });
   }
 
-  void _toggleLearningSelection(String bvid) {
+  /// 按 BV 号切换一条勾选。
+  void _toggleSelection(String bvid) {
     if (!_canChangeSelection) return;
     setState(() {
-      _learningError = null;
       if (!_selectedBvids.remove(bvid)) _selectedBvids.add(bvid);
     });
   }
 
-  void _updateLearningRange(
+  /// 根据拖拽开始时的快照更新可见范围，保留搜索隐藏的勾选。
+  void _updateSelectionRange(
     DragSelectionUpdate update,
     List<VideoCollectionEntry> entries,
   ) {
@@ -117,107 +90,76 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
         ? update.anchor
         : update.current;
     final end = update.anchor > update.current ? update.anchor : update.current;
-    setState(() {
-      _learningError = null;
-      _selectedBvids = {..._beforeDrag};
-      for (var i = start; i <= end; i++) {
-        if (update.checked) {
-          _selectedBvids.add(entries[i].bvid);
-        } else {
-          _selectedBvids.remove(entries[i].bvid);
-        }
+    final selected = {..._beforeDrag};
+    for (var i = start; i <= end; i++) {
+      if (update.checked) {
+        selected.add(entries[i].bvid);
+      } else {
+        selected.remove(entries[i].bvid);
       }
-    });
+    }
+    setState(() => _selectedBvids = selected);
   }
 
-  Future<void> _saveLearningSelection() async {
-    final initial = _initialLearningIds;
-    if (initial == null || !_canChangeSelection) return;
-    final addedBvids = _selectedBvids.difference(initial.keys.toSet());
-    final removedBvids = initial.keys.toSet().difference(_selectedBvids);
-    if (addedBvids.isEmpty && removedBvids.isEmpty) return;
-    final removeIds = {for (final bvid in removedBvids) ...initial[bvid]!};
-    const capacityError =
-        '未保存：学习清单最多保存 ${LearningListService.maximumEntries} 项任务，请减少勾选。';
-    // Avoid requesting details when the draft already exceeds local capacity.
-    // The service also validates against the newest state when it writes.
-    if (_initialTaskCount - removeIds.length + addedBvids.length >
-        LearningListService.maximumEntries) {
-      setState(() => _learningError = capacityError);
+  /// 检查面板仍挂载且播放器尚未离开打开面板时的合集会话。
+  bool _isSourceCurrent() => mounted && widget.sourceIsCurrent();
+
+  /// 拦截旧面板发起的单条添加，再交给当前合集会话的分 P 弹层。
+  Future<void> _addLearning(BuildContext context, String bvid) async {
+    if (!_isSourceCurrent()) {
+      _discardStaleSelection();
       return;
     }
+    await widget.onAddLearning(context, bvid);
+  }
 
-    if (removedBvids.isNotEmpty) {
-      setState(() => _confirming = true);
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          scrollable: true,
-          title: Text('移出 ${removedBvids.length} 支视频？'),
-          content: const Text('会移出这些视频的所有学习任务，并清除清单内的进度。观看历史和笔记不受影响。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('返回修改'),
-            ),
-            FilledButton(
-              key: const Key('confirm-collection-learning-changes'),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('确认保存'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted) return;
-      setState(() => _confirming = false);
-      if (confirmed != true) return;
+  /// 清除已失效的多选，提示用户从当前视频打开合集。
+  void _discardStaleSelection() {
+    _endSelection();
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('当前播放合集已变化，请重新打开合集。')));
+  }
+
+  /// 按原合集顺序提交，并刷新已完成或部分完成的保存。
+  Future<void> _saveSelected() async {
+    if (!_canChangeSelection || _selectedBvids.isEmpty) return;
+    if (!_isSourceCurrent()) {
+      _discardStaleSelection();
+      return;
     }
-
+    final selectedVideos = [
+      for (final entry in widget.collection.entries)
+        if (_selectedBvids.contains(entry.bvid))
+          CreatorVideo(
+            bvid: entry.bvid,
+            title: entry.title,
+            coverUrl: entry.thumbnailUrl,
+            ownerName: widget.ownerName,
+            duration: entry.duration,
+            publishedAt: entry.publishedAt,
+            stats: entry.stats,
+          ),
+    ];
+    final refresh = widget.onBatchFinished;
     FocusScope.of(context).unfocus();
-    setState(() {
-      _saving = true;
-      _learningError = null;
-    });
-    final selections = <LearningPartSelection>[];
-    for (final entry in widget.collection.entries) {
-      // Use the original collection order, independent of search/sort order.
-      if (!addedBvids.remove(entry.bvid)) continue;
-      try {
-        selections.add(await widget.resolveLearningSelection(entry));
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            _saving = false;
-            _learningError = '未保存：无法读取「${entry.title}」的视频详情，请重试。';
-          });
-        }
-        return;
+    setState(() => _saving = true);
+    try {
+      final saved = await widget.batchActions.run(
+        context,
+        videos: selectedVideos,
+        ownerName: widget.ownerName,
+        sourceIsCurrent: _isSourceCurrent,
+      );
+      await refresh();
+      if (!mounted) return;
+      if (!_isSourceCurrent()) {
+        _discardStaleSelection();
+      } else if (saved) {
+        _endSelection();
       }
-      if (!mounted || ModalRoute.of(context)?.isActive == false) return;
-    }
-
-    final onSaved = widget.onLearningSaved;
-    final result = await widget.learningListService.addBatch(
-      selections,
-      removeIds: removeIds,
-    );
-    final saved =
-        result.persisted &&
-        !result.capacityExceeded &&
-        result.failedItems.isEmpty;
-    if (saved) onSaved();
-    if (!mounted) return;
-    if (saved) {
-      _endLearningSelection(notice: '学习清单已保存');
-    } else {
-      setState(() {
-        _saving = false;
-        _learningError = !result.persisted
-            ? '未保存，请检查设备存储后重试。'
-            : result.capacityExceeded
-            ? capacityError
-            : '未保存：有视频的分 P 已失效，请重试。';
-      });
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -321,6 +263,7 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
     _locateVideo(widget.currentBvid, animated: animated);
   }
 
+  /// 将指定视频滚动到可见区域。
   void _locateVideo(String bvid, {required bool animated}) {
     final List<VideoCollectionEntry> entries = _visibleEntries();
     final int index = entries.indexWhere((entry) => entry.bvid == bvid);
@@ -443,13 +386,13 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
     );
   }
 
-  /// 普通模式切换播放；学习模式仅修改待保存的勾选状态。
+  /// 普通模式切换播放，多选模式更新勾选。
   Widget _buildEntry(VideoCollectionEntry entry, {Key? handleKey}) {
     final bool current = entry.bvid == widget.currentBvid;
     final bool checked = _selectedBvids.contains(entry.bvid);
     final colors = Theme.of(context).colorScheme;
     final VoidCallback? toggleSelection = _canChangeSelection
-        ? () => _toggleLearningSelection(entry.bvid)
+        ? () => _toggleSelection(entry.bvid)
         : null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -486,13 +429,14 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    IconButton(
-                      key: Key('add-learning-collection-sheet-${entry.bvid}'),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () =>
-                          unawaited(_startLearningSelection(entry)),
-                      icon: const Icon(Icons.playlist_add_rounded),
-                      tooltip: '管理合集学习清单',
+                    _CollectionLearningButton(
+                      key: ValueKey(entry.bvid),
+                      buttonKey: Key(
+                        'add-learning-collection-sheet-${entry.bvid}',
+                      ),
+                      bvid: entry.bvid,
+                      membership: widget.learningMembership,
+                      onAdd: _addLearning,
                     ),
                     Icon(
                       current
@@ -506,21 +450,18 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
               : current
               ? null
               : () => Navigator.of(context).pop(entry),
-          onLongPress: _selecting
-              ? null
-              : () => unawaited(_startLearningSelection(entry)),
+          onLongPress: _selecting ? null : () => _startSelection(entry.bvid),
         ),
       ),
     );
   }
 
-  /// 创建带标题、搜索框、排序按钮、定位按钮和惰性长列表的合集面板。
+  /// 创建合集面板，并与播放器卡片共用订阅按钮的状态。
   @override
   Widget build(BuildContext context) {
     final List<VideoCollectionEntry> entries = _visibleEntries();
-    final initiallySelected = _initialLearningIds?.keys.toSet() ?? <String>{};
-    final added = _selectedBvids.difference(initiallySelected).length;
-    final removed = initiallySelected.difference(_selectedBvids).length;
+    final subscription = widget.bilibiliSubscription;
+    final toggleSubscription = widget.onToggleBilibiliSubscription;
     final count = widget.collection.entries.length;
     final contents = SafeArea(
       child: FractionallySizedBox(
@@ -534,7 +475,7 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      _selecting ? '管理学习清单' : '合集 · ${widget.collection.title}',
+                      _selecting ? '选择视频' : '合集 · ${widget.collection.title}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
@@ -546,6 +487,12 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
                     Text('已选 ${_selectedBvids.length}/$count')
                   else ...[
                     Text('${entries.length}/$count'),
+                    TextButton.icon(
+                      key: const Key('select-player-collection-videos'),
+                      onPressed: _startSelection,
+                      icon: const Icon(Icons.checklist_rounded),
+                      label: const Text('多选'),
+                    ),
                     IconButton(
                       key: const Key('collection-locate-current'),
                       tooltip: '定位到正在播放',
@@ -556,6 +503,30 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
                   ],
                 ],
               ),
+              if (!_selecting &&
+                  widget.collection.id > 0 &&
+                  subscription != null &&
+                  toggleSubscription != null)
+                ValueListenableBuilder(
+                  valueListenable: subscription,
+                  builder: (context, state, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildCollectionSubscriptionButton(
+                        key: const Key(
+                          'collection-sheet-bilibili-subscribe-button',
+                        ),
+                        state: state,
+                        seasonId: widget.collection.id,
+                        onToggle: toggleSubscription,
+                      ),
+                      if (state.seasonId == widget.collection.id &&
+                          !state.loading &&
+                          state.notice != null)
+                        Semantics(liveRegion: true, child: Text(state.notice!)),
+                    ],
+                  ),
+                ),
               const SizedBox(height: 6),
               Row(
                 children: <Widget>[
@@ -631,7 +602,7 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
                           checkedAt: (i) =>
                               _selectedBvids.contains(entries[i].bvid),
                           onDragUpdate: (update) =>
-                              _updateLearningRange(update, entries),
+                              _updateSelectionRange(update, entries),
                           builder: (context, dragging) => ListView.builder(
                             key: const Key('collection-sheet-list'),
                             controller: _scrollController,
@@ -660,44 +631,28 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
               ),
               if (_selecting) ...[
                 const Divider(height: 12),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    _learningError ??
-                        (_saving
-                            ? '正在保存…'
-                            : _initialLearningIds == null
-                            ? '正在读取学习清单…'
-                            : added + removed == 0
-                            ? '长按复选框后滑动可连续勾选或取消'
-                            : '待加入 $added 支 · 待移出 $removed 支'),
-                    style: TextStyle(
-                      color: _learningError == null
-                          ? Theme.of(context).colorScheme.onSurfaceVariant
-                          : Theme.of(context).colorScheme.error,
-                    ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: OverflowBar(
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        key: const Key('cancel-collection-selection'),
+                        onPressed: _saving ? null : _endSelection,
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        key: const Key('player-collection-batch-save'),
+                        onPressed:
+                            _canChangeSelection && _selectedBvids.isNotEmpty
+                            ? _saveSelected
+                            : null,
+                        child: const Text('添加到'),
+                      ),
+                    ],
                   ),
                 ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(
-                      key: const Key('cancel-collection-learning-selection'),
-                      onPressed: _saving ? null : () => _endLearningSelection(),
-                      child: const Text('取消'),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      key: const Key('save-collection-learning-selection'),
-                      onPressed: _canChangeSelection && (added + removed > 0)
-                          ? _saveLearningSelection
-                          : null,
-                      child: const Text('保存更改'),
-                    ),
-                  ],
-                ),
-              ] else if (_learningNotice case final notice?)
-                Semantics(liveRegion: true, child: Text(notice)),
+              ],
             ],
           ),
         ),
@@ -706,8 +661,8 @@ class _CollectionPickerSheetState extends State<_CollectionPickerSheet> {
     return PopScope(
       canPop: !_selecting,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped && _selecting && !_saving && !_confirming) {
-          _endLearningSelection();
+        if (!popped && _selecting && !_saving) {
+          _endSelection();
         }
       },
       child: contents,

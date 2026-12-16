@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'app_http_client.dart';
+
 import 'app_behavior_preferences_service.dart';
 import 'bilibili_auth_service.dart';
 import 'cache_lifecycle.dart';
@@ -55,6 +57,7 @@ class BilibiliInteractionState {
     this.isFavorited = false,
     this.favoriteMediaId,
     this.favoriteMediaIds = const <int>{},
+    this.isComplete = true,
   });
 
   final bool isFollowing;
@@ -64,10 +67,13 @@ class BilibiliInteractionState {
   final int? favoriteMediaId;
   final Set<int> favoriteMediaIds;
 
+  /// 当前视频所有适用的互动状态是否均已确认。
+  final bool isComplete;
+
   /// 判断当前账号是否已经给这支视频投过至少一枚硬币。
   bool get isCoined => coinCount > 0;
 
-  /// 返回只替换指定互动状态的新快照，避免页面更新时丢失收藏夹编号。
+  /// 返回只替换指定字段的新快照，保留收藏夹编号和状态完整性。
   BilibiliInteractionState copyWith({
     bool? isFollowing,
     bool? isLiked,
@@ -75,6 +81,7 @@ class BilibiliInteractionState {
     bool? isFavorited,
     int? favoriteMediaId,
     Set<int>? favoriteMediaIds,
+    bool? isComplete,
     bool clearFavoriteMediaId = false,
     bool clearFavoriteMediaIds = false,
   }) {
@@ -89,6 +96,7 @@ class BilibiliInteractionState {
       favoriteMediaIds: clearFavoriteMediaIds
           ? const <int>{}
           : favoriteMediaIds ?? this.favoriteMediaIds,
+      isComplete: isComplete ?? this.isComplete,
     );
   }
 }
@@ -155,59 +163,74 @@ class BilibiliInteractionService {
   final BilibiliAuthService _authService;
   final BilibiliInteractionRequest _request;
   final AppBehaviorPreferencesService _behaviorPreferencesService;
+  final _videoStates =
+      <
+        (int, int, int, String, int, int),
+        (DateTime, BilibiliInteractionState)
+      >{};
+  final _favoriteFolders =
+      <(int, int, int, int), (DateTime, List<BilibiliFavoriteFolder>)>{};
+  static const _stateTtl = Duration(seconds: 20);
+  int _readEpoch = 0;
 
-  /// 读取视频和作者当前状态，单个可选状态接口失败时保留其他已成功状态。
+  /// 读取视频和作者当前状态，保留已确认的字段并标记部分失败。
   Future<BilibiliInteractionState> loadVideoState({
     required String bvid,
     required int aid,
     required int ownerMid,
   }) async {
+    if (aid <= 0) return const BilibiliInteractionState(isComplete: false);
     final _InteractionSession session = await _openSession();
-    bool isFollowing = false;
-    bool isLiked = false;
-    int coinCount = 0;
-    bool isFavorited = false;
-    int? favoriteMediaId;
-    final Set<int> favoriteMediaIds = <int>{};
-    if (ownerMid > 0) {
-      final Map<Object?, Object?>? data = await _tryGetData(
-        Uri.https(_apiHost, '/x/relation', <String, String>{
-          'fid': ownerMid.toString(),
-        }),
-        session,
-      );
-      if (data != null) {
-        isFollowing = _isFollowingAttribute(data['attribute']);
-      }
-    }
-    if (bvid.trim().isNotEmpty) {
-      final Object? likeData = await _tryGetRawData(
-        Uri.https(
-          _apiHost,
-          '/x/web-interface/archive/has/like',
-          <String, String>{'bvid': bvid.trim()},
-        ),
-        session,
-      );
-      if (likeData != null) {
-        isLiked = likeData is Map
-            ? _readBool(likeData['data'] ?? likeData['like'])
-            : _readBool(likeData);
-      }
-      final Map<Object?, Object?>? coinData = await _tryGetData(
-        Uri.https(_apiHost, '/x/web-interface/archive/coins', <String, String>{
-          'bvid': bvid.trim(),
-        }),
-        session,
-      );
-      if (coinData != null) {
-        coinCount = _readInteger(
-          coinData['multiply'] ?? coinData['number'],
-        ).clamp(0, 2);
-      }
-    }
-    if (aid > 0) {
-      final Map<Object?, Object?>? favoriteData = await _tryGetData(
+    final normalizedBvid = bvid.trim();
+    final key = (
+      session.generation,
+      session.revision,
+      session.accountMid,
+      normalizedBvid,
+      aid,
+      ownerMid,
+    );
+    final cached = _videoStates[key];
+    if (cached != null && DateTime.now().isBefore(cached.$1)) return cached.$2;
+    final epoch = _readEpoch;
+    final (relation, likeData, coinData, folderData) = await (
+      ownerMid <= 0
+          ? Future<Map<Object?, Object?>?>.value()
+          : _tryGetData(
+              Uri.https(_apiHost, '/x/relation', <String, String>{
+                'fid': ownerMid.toString(),
+              }),
+              session,
+            ),
+      normalizedBvid.isEmpty
+          ? Future<Object?>.value()
+          : _tryGetRawData(
+              Uri.https(
+                _apiHost,
+                '/x/web-interface/archive/has/like',
+                <String, String>{'bvid': normalizedBvid},
+              ),
+              session,
+            ),
+      normalizedBvid.isEmpty
+          ? Future<Map<Object?, Object?>?>.value()
+          : _tryGetData(
+              Uri.https(
+                _apiHost,
+                '/x/web-interface/archive/coins',
+                <String, String>{'bvid': normalizedBvid},
+              ),
+              session,
+            ),
+      _tryGetData(_favoriteFolderEndpoint(session: session, aid: aid), session),
+    ).wait;
+    final list = folderData?['list'];
+    final completeFolders = _hasCompleteFolderState(folderData, list);
+    final favoriteMediaIds = <int>{..._findFavoriteMediaIds(list)};
+    int? favoriteMediaId = favoriteMediaIds.firstOrNull;
+    Map<Object?, Object?>? favoriteData;
+    if (!completeFolders) {
+      favoriteData = await _tryGetData(
         Uri.https(_apiHost, '/x/v3/fav/resource/has', <String, String>{
           'rid': aid.toString(),
           'type': '2',
@@ -215,36 +238,83 @@ class BilibiliInteractionService {
         session,
       );
       if (favoriteData != null) {
-        isFavorited = _readFavoriteState(favoriteData);
         final int responseMediaId = _readPositiveInteger(
           favoriteData['media_id'] ?? favoriteData['mediaId'],
         );
         if (responseMediaId > 0) {
-          favoriteMediaId = responseMediaId;
+          favoriteMediaId ??= responseMediaId;
           favoriteMediaIds.add(responseMediaId);
         }
       }
-      final Map<Object?, Object?>? folderData = await _tryGetData(
-        _favoriteFolderEndpoint(session: session, aid: aid),
-        session,
-      );
-      if (folderData != null) {
-        favoriteMediaIds.addAll(_findFavoriteMediaIds(folderData['list']));
-        favoriteMediaId ??= _findFavoriteMediaId(
-          folderData['list'],
-          requireContainingVideo: true,
-        );
-        isFavorited = isFavorited || favoriteMediaIds.isNotEmpty;
-      }
     }
-    return BilibiliInteractionState(
-      isFollowing: isFollowing,
-      isLiked: isLiked,
-      coinCount: coinCount,
-      isFavorited: isFavorited,
+    if (!_matchesCurrentScope(session)) throw _staleSession;
+    final relationValue = relation?['attribute'];
+    final likeValue = likeData is Map
+        ? likeData['data'] ?? likeData['like']
+        : likeData;
+    final coinValue = coinData?['multiply'] ?? coinData?['number'];
+    final complete =
+        (ownerMid <= 0 || _hasNonNegativeInteger(relationValue)) &&
+        _hasBooleanState(likeValue) &&
+        _hasNonNegativeInteger(coinValue) &&
+        (completeFolders ||
+            _hasNonNegativeInteger(favoriteData?['count']) ||
+            _hasBooleanState(
+              favoriteData?['favoured'] ?? favoriteData?['favorited'],
+            ));
+    final result = BilibiliInteractionState(
+      isFollowing: _isFollowingAttribute(relationValue),
+      isLiked: _readBool(likeValue),
+      coinCount: _readInteger(coinValue).clamp(0, 2),
+      isFavorited:
+          favoriteMediaIds.isNotEmpty ||
+          (favoriteData != null && _readFavoriteState(favoriteData)),
       favoriteMediaId: favoriteMediaId,
       favoriteMediaIds: Set<int>.unmodifiable(favoriteMediaIds),
+      isComplete: complete,
     );
+    if (epoch == _readEpoch) {
+      if (completeFolders) _rememberFolders(session, aid, list);
+      if (complete) {
+        _videoStates.remove(key);
+        _videoStates[key] = (DateTime.now().add(_stateTtl), result);
+        if (_videoStates.length > 32) {
+          _videoStates.remove(_videoStates.keys.first);
+        }
+      }
+    }
+    return result;
+  }
+
+  /// 缺少状态字段、条目或可用编号时，需要独立收藏状态接口补全。
+  bool _hasCompleteFolderState(Map<Object?, Object?>? data, Object? list) {
+    if (list is! List ||
+        _readBool(data?['has_more']) ||
+        _readInteger(data?['count']) > list.length) {
+      return false;
+    }
+    return list.every((item) {
+      if (item is! Map || _readPositiveInteger(item['id']) <= 0) return false;
+      final state = item['fav_state'] ?? item['favState'];
+      return state is bool ||
+          state == 0 ||
+          state == 1 ||
+          state == '0' ||
+          state == '1';
+    });
+  }
+
+  /// 为收藏面板保留同一账号和视频已加载的完整收藏夹。
+  void _rememberFolders(_InteractionSession session, int aid, Object? list) {
+    final key = (session.generation, session.revision, session.accountMid, aid);
+    _favoriteFolders.remove(key);
+    _favoriteFolders[key] = (
+      DateTime.now().add(_stateTtl),
+      _parseFavoriteFolders(list),
+    );
+    if (_favoriteFolders.length > 32) {
+      _favoriteFolders.remove(_favoriteFolders.keys.first);
+    }
   }
 
   /// 读取指定 UP 主的关注状态，未登录或接口失败时抛出可展示的互动异常。
@@ -259,7 +329,11 @@ class BilibiliInteractionService {
       }),
       session,
     );
-    return _isFollowingAttribute(data['attribute']);
+    final attribute = data['attribute'];
+    if (!_hasNonNegativeInteger(attribute)) {
+      throw const BilibiliInteractionException('暂时无法确认关注状态，请稍后重试。');
+    }
+    return _isFollowingAttribute(attribute);
   }
 
   /// 关注或取消关注指定 UP 主，并在官方接口成功后返回。
@@ -276,6 +350,82 @@ class BilibiliInteractionService {
         'act': following ? '1' : '2',
         're_src': '11',
       },
+    );
+  }
+
+  /// 在同一账号会话内逐页查找 UGC 合集，只有读完整份列表才确认未订阅。
+  Future<bool> loadCollectionSubscribedState(int seasonId) async {
+    if (seasonId <= 0) return false;
+    final session = await _openSession(requireCsrf: false);
+    const unknown = BilibiliInteractionException('无法确认合集订阅状态，请稍后重试。');
+    const pageSize = 20;
+    const maxPages = 100;
+    final seen = <(int, int)>{};
+    for (var page = 1; page <= maxPages; page++) {
+      final response = await _request(
+        Uri.https(_apiHost, '/x/v3/fav/folder/collected/list', {
+          'up_mid': session.accountMid.toString(),
+          'pn': page.toString(),
+          'ps': pageSize.toString(),
+          'platform': 'web',
+        }),
+        cookieHeader: session.cookieHeader,
+      );
+      if (!_matchesCurrentScope(session)) throw _staleSession;
+      final data = _parseData(response, strictIntCode: true);
+      if (data is! Map || !data.containsKey('list')) throw unknown;
+      final list = data['list'];
+      final count = data['count'];
+      final more = data['has_more'];
+      if (count != null && (count is! int || count < 0)) throw unknown;
+      if (more != null && more is! bool) throw unknown;
+      if (list == null && page == 1 && count == 0 && more != true) return false;
+      if (list is! List) throw unknown;
+      for (final item in list) {
+        if (item is! Map) throw unknown;
+        final type = item['type'];
+        final id = item['id'];
+        if (type is! int || id is! int || id <= 0) throw unknown;
+        if (type == 21 && id == seasonId) return true;
+        if (!seen.add((type, id))) throw unknown;
+      }
+      final hasMore =
+          more == true ||
+          (count is int && seen.length < count) ||
+          (more == null && count == null && list.length == pageSize);
+      if (!hasMore) return false;
+      if (list.isEmpty) throw unknown;
+    }
+    throw unknown;
+  }
+
+  /// 校验当前账号的写入权限，只在 B 站明确确认后完成合集订阅变更。
+  Future<void> setCollectionSubscribed({
+    required int seasonId,
+    required bool subscribe,
+  }) async {
+    if (seasonId <= 0) {
+      throw const BilibiliInteractionException('合集编号无效，无法修改订阅状态。');
+    }
+    final revision = CacheLifecycle.account.value;
+    final scope = CacheLifecycle.accountScope;
+    // 会话验证本身会请求 /nav，只读时先在本地终止。
+    await ensureAccountWritable();
+    if (revision != CacheLifecycle.account.value) throw _staleSession;
+    final session = await _openSession();
+    if (scope != 'guest' && scope != 'mid:${session.accountMid}') {
+      throw _staleSession;
+    }
+    await _postData(
+      Uri.https(
+        _apiHost,
+        subscribe ? '/x/v3/fav/season/fav' : '/x/v3/fav/season/unfav',
+      ),
+      session,
+      <String, String>{'season_id': seasonId.toString(), 'platform': 'web'},
+      requireExplicitCode: true,
+      strictIntCode: true,
+      missingCodeMessage: 'B 站未返回明确结果，请刷新合集页面查看。',
     );
   }
 
@@ -320,10 +470,18 @@ class BilibiliInteractionService {
       throw const BilibiliInteractionException('视频编号无效，无法读取收藏夹。');
     }
     final _InteractionSession session = await _openSession();
+    final key = (session.generation, session.revision, session.accountMid, aid);
+    final cached = _favoriteFolders[key];
+    if (cached != null && DateTime.now().isBefore(cached.$1)) return cached.$2;
+    final epoch = _readEpoch;
     final Map<Object?, Object?> data = await _getData(
       _favoriteFolderEndpoint(session: session, aid: aid),
       session,
     );
+    if (!_matchesCurrentScope(session)) throw _staleSession;
+    if (epoch == _readEpoch && _hasCompleteFolderState(data, data['list'])) {
+      _rememberFolders(session, aid, data['list']);
+    }
     return _parseFavoriteFolders(data['list']);
   }
 
@@ -618,8 +776,8 @@ class BilibiliInteractionService {
     );
   }
 
-  /// 打开已验证会话并提取 CSRF；未登录或 Cookie 不完整时不发起写请求。
-  Future<_InteractionSession> _openSession() async {
+  /// 打开已验证的账号会话，写入前还需从 Cookie 中取得 CSRF。
+  Future<_InteractionSession> _openSession({bool requireCsrf = true}) async {
     final session = await _authService.withVerifiedInteractionSession((
       mid,
       cookieHeader,
@@ -630,7 +788,7 @@ class BilibiliInteractionService {
       final csrf = match == null
           ? ''
           : Uri.decodeComponent(match.group(2)!.trim());
-      if (csrf.isEmpty) {
+      if (requireCsrf && csrf.isEmpty) {
         throw const BilibiliInteractionException('当前登录会话缺少安全校验信息，请重新登录。');
       }
       return _InteractionSession(
@@ -814,23 +972,30 @@ class BilibiliInteractionService {
     return rawData is Map ? Map<Object?, Object?>.from(rawData) : null;
   }
 
-  /// 请求 POST 接口并自动附加 csrf 与 csrf_token 字段。
   static const _staleSession = BilibiliInteractionException(
     '账号已切换，此次操作未提交。请重新打开后再试。',
   );
 
+  /// 读取本机账号只读设置，并在开启时抛出可展示的错误。
+  Future<void> ensureAccountWritable() async {
+    if (await _behaviorPreferencesService.loadAccountReadOnly()) {
+      throw const BilibiliInteractionException(
+        '账号只读已开启，请先在“设置 - 账号与隐私”中关闭后再操作。',
+      );
+    }
+  }
+
+  /// 附加 CSRF 字段发送 POST，并按调用方要求校验业务响应。
   Future<Map<Object?, Object?>> _postData(
     Uri endpoint,
     _InteractionSession session,
     Map<String, String> fields, {
     bool Function()? isCurrent,
     bool requireExplicitCode = false,
+    bool strictIntCode = false,
+    String? missingCodeMessage,
   }) async {
-    if (await _behaviorPreferencesService.loadAccountReadOnly()) {
-      throw const BilibiliInteractionException(
-        '账号只读已开启，请先在“设置 - 账号与隐私”中关闭后再操作。',
-      );
-    }
+    await ensureAccountWritable();
     // Recheck after the asynchronous read-only preference. Even a logout and
     // login into the same account invalidates a previously confirmed write.
     if (!_matchesCurrentScope(session)) throw _staleSession;
@@ -857,16 +1022,41 @@ class BilibiliInteractionService {
     final Object? rawData = _parseData(
       response,
       requireExplicitCode: requireExplicitCode,
+      strictIntCode: strictIntCode,
+      missingCodeMessage: missingCodeMessage,
     );
+    _invalidateWriteState(endpoint.path, fields);
     return rawData is Map
         ? Map<Object?, Object?>.from(rawData)
         : const <Object?, Object?>{};
   }
 
-  /// 校验 HTTP 和业务响应，只把稳定错误文字交给界面。
+  /// 使成功写入所影响的短时状态失效，并阻止旧读请求回填。
+  void _invalidateWriteState(String path, Map<String, String> fields) {
+    _readEpoch++;
+    if (path == '/x/relation/modify') {
+      final mid = int.tryParse(fields['fid'] ?? '');
+      _videoStates.removeWhere((key, _) => key.$6 == mid);
+      return;
+    }
+    final aid = int.tryParse(fields['aid'] ?? fields['rid'] ?? '');
+    if (aid != null) {
+      _videoStates.removeWhere((key, _) => key.$5 == aid);
+      if (path == '/x/v3/fav/resource/deal') {
+        _favoriteFolders.removeWhere((key, _) => key.$4 == aid);
+      }
+      return;
+    }
+    _videoStates.clear();
+    _favoriteFolders.clear();
+  }
+
+  /// 校验 HTTP 和业务响应，严格校验时可指定缺少有效业务码的提示。
   Object? _parseData(
     BilibiliInteractionResponse response, {
     bool requireExplicitCode = false,
+    bool strictIntCode = false,
+    String? missingCodeMessage,
   }) {
     if (response.statusCode != HttpStatus.ok) {
       throw BilibiliInteractionException(
@@ -884,11 +1074,15 @@ class BilibiliInteractionService {
     }
     final Map<Object?, Object?> root = Map<Object?, Object?>.from(decoded);
     final rawCode = root['code'];
-    if (requireExplicitCode &&
-        rawCode is! int &&
-        !(rawCode is String &&
-            int.tryParse(rawCode.trim(), radix: 10) != null)) {
-      throw const BilibiliInteractionException('B 站未返回明确结果，请重新打开收藏夹查看。');
+    final validCode =
+        rawCode is int ||
+        (!strictIntCode &&
+            rawCode is String &&
+            int.tryParse(rawCode.trim(), radix: 10) != null);
+    if ((requireExplicitCode || strictIntCode) && !validCode) {
+      throw BilibiliInteractionException(
+        missingCodeMessage ?? 'B 站未返回明确结果，请重新打开收藏夹查看。',
+      );
     }
     final int code = _readInteger(rawCode);
     if (code != 0) {
@@ -915,6 +1109,25 @@ class BilibiliInteractionService {
     }
     return value?.toString().trim().toLowerCase() == 'true' ||
         value?.toString().trim() == '1';
+  }
+
+  /// 判断响应是否明确给出布尔状态，区分未选中与缺失字段。
+  bool _hasBooleanState(Object? value) =>
+      value is bool ||
+      value == 0 ||
+      value == 1 ||
+      const {
+        '0',
+        '1',
+        'false',
+        'true',
+      }.contains(value?.toString().trim().toLowerCase());
+
+  /// 判断响应是否明确给出非负整数，区分零与缺失字段。
+  bool _hasNonNegativeInteger(Object? value) {
+    if (value is num) return value >= 0 && value == value.roundToDouble();
+    final parsed = int.tryParse(value?.toString().trim() ?? '', radix: 10);
+    return parsed != null && parsed >= 0;
   }
 
   /// 读取关系接口的 attribute；2 表示已关注，6 表示双方互相关注。
@@ -945,39 +1158,31 @@ class BilibiliInteractionService {
     return number > 0 ? number : 0;
   }
 
-  /// 使用 HttpClient 发送带 Cookie 的 JSON GET 或表单 POST 请求。
+  /// 使用共享连接发送带 Cookie 的 GET 或保留正文的表单 POST。
   static Future<BilibiliInteractionResponse> _requestDefault(
     Uri endpoint, {
     required String cookieHeader,
     String? body,
   }) async {
-    final HttpClient client = HttpClient();
     try {
-      final HttpClientRequest request = body == null
-          ? await client.getUrl(endpoint)
-          : await client.postUrl(endpoint);
-      final Map<String, String> headers =
-          buildBilibiliInteractionRequestHeaders(
-            cookieHeader: cookieHeader,
-            hasBody: body != null,
-          );
-      for (final MapEntry<String, String> header in headers.entries) {
-        request.headers.set(header.key, header.value);
-      }
-      if (body != null) {
-        request.write(body);
-      }
-      final HttpClientResponse response = await request.close();
+      final response = await AppHttpTransport.shared.send(
+        uri: endpoint,
+        method: body == null ? 'GET' : 'POST',
+        bodyBytes: body == null ? null : utf8.encode(body),
+        followRedirects: false,
+        headers: buildBilibiliInteractionRequestHeaders(
+          cookieHeader: cookieHeader,
+          hasBody: body != null,
+        ),
+      );
       return BilibiliInteractionResponse(
         statusCode: response.statusCode,
-        body: await response.transform(utf8.decoder).join(),
+        body: response.bodyUtf8,
       );
     } on SocketException {
       throw const BilibiliInteractionException('无法连接 B 站互动服务，请检查网络后重试。');
     } on HttpException {
       throw const BilibiliInteractionException('B 站互动网络响应异常，请稍后重试。');
-    } finally {
-      client.close(force: true);
     }
   }
 }

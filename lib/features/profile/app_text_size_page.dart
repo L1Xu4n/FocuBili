@@ -49,7 +49,7 @@ class _AppTextSizePageState extends State<AppTextSizePage> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 12),
-              const Text('在系统字号基础上调整界面文字，图标和视频大小不变。播放器字幕仍使用自己的字号设置。'),
+              const Text('按比例缩放界面文字，不影响图标、视频及字幕字号。'),
               Slider(
                 key: const Key('ui-text-size-slider'),
                 min: AppTextScaleService.minimum,

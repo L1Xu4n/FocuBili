@@ -155,7 +155,7 @@ class _DataTransferPageState extends State<DataTransferPage> {
     if (!_current || values == null) return;
     final confirmed = await _confirm(
       '导入设置？',
-      '将替换备份中的 ${values.length} 项设置，包括账号只读、焦点订阅和后台检查等开关（如备份包含）。未列出的设置保持原值。登录状态、订阅源、笔记、学习清单和历史记录保留。导入后请重启 APP。',
+      '将替换备份中的 ${values.length} 项设置，登录状态与学习数据保留。导入后请重启应用。',
       '确认导入',
     );
     if (!confirmed || !_current) return;
@@ -324,8 +324,8 @@ class _DataTransferPageState extends State<DataTransferPage> {
     final confirmed = await _confirm(
       '导入登录信息？',
       fromText
-          ? '请仅导入你自己的登录备份。应用将连接 B 站验证，成功后替换当前登录账号；失效备份或网络验证失败不会切换账号。'
-          : '请仅导入你自己的登录文件。应用将连接 B 站验证，成功后替换当前登录账号；失效文件或网络验证失败不会切换账号。',
+          ? '将连接 B 站验证，成功后替换当前登录账号，请仅导入自己的登录备份。'
+          : '将连接 B 站验证，成功后替换当前登录账号，请仅导入自己的登录文件。',
       '验证并导入',
     );
     if (!confirmed || !_current || (fromText && !_foreground)) return;
@@ -337,7 +337,7 @@ class _DataTransferPageState extends State<DataTransferPage> {
   Future<void> _reset() => _run(() async {
     if (!await _confirm(
       '重置所有设置？',
-      '外观、播放器、弹幕、首页与我的布局等设置将恢复默认，焦点订阅和通知、后台检查将关闭。登录状态、协议记录、订阅源、笔记、学习清单、历史记录和离线文件保留。重置后请重启 APP。',
+      '所有偏好设置将恢复默认，登录状态与学习数据保留。重置后请重启应用。',
       '恢复默认设置',
     )) {
       return;

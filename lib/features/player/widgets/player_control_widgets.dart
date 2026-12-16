@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/theme/v7_palette.dart';
+import '../../../core/widgets/v7_surface.dart';
+import '../../../services/visual_preferences_service.dart';
 import '../../../models/playback_preferences.dart';
 import '../../../models/playback_buffer_range.dart';
 import 'player_timeline.dart';
@@ -28,7 +31,7 @@ class PlayerControlSize {
   double get progressHeight => 24 * scale;
 
   /// 返回真实轨道的绘制厚度。
-  double get trackHeight => 1.2 * scale;
+  double get trackHeight => 2.5 * scale;
 
   /// 返回可见进度滑块的半径。
   double get thumbRadius => 3.5 * scale;
@@ -59,14 +62,30 @@ class PlayerControlLabel extends StatelessWidget {
     return SizedBox(
       height: size.button,
       child: Center(
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: 5 * size.scale),
-          child: Text(
-            text,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: size.labelFont,
-              height: 1,
+        child: DecoratedBox(
+          decoration: const ShapeDecoration(
+            color: Color(0x18FFFFFF),
+            shape: StadiumBorder(),
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 5 * size.scale,
+              vertical: 3,
+            ),
+            child: Text(
+              text,
+              style: v7TabularFiguresStyle(
+                TextStyle(
+                  color: Colors.white,
+                  fontSize: size.labelFont,
+                  height: 1,
+                ),
+                enabled:
+                    VisualPreferencesScope.maybeOf(
+                      context,
+                    )?.preferences.tabularTime ??
+                    true,
+              ),
             ),
           ),
         ),
@@ -145,9 +164,13 @@ class PlayerProgressSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = PlayerControlSize(scale);
+    final tokens = V7ThemeTokens.of(context);
     return SliderTheme(
       data: SliderTheme.of(context).copyWith(
         trackHeight: size.trackHeight,
+        activeTrackColor: tokens.accentFillTop,
+        inactiveTrackColor: const Color(0x34FFFFFF),
+        thumbColor: const Color(0xFFF7F9FC),
         trackShape: PlayerTimelineTrackShape(
           bufferedRanges: bufferedRanges,
           duration: duration,

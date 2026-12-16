@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/layout/adaptive_page_frame.dart';
+import '../../platform/app_platform.dart';
+import '../../platform/platform_capabilities.dart';
 import '../../services/media_cache_service.dart';
 import '../../services/media_cache_service_factory.dart';
 import '../../services/image_resource_cache.dart';
@@ -13,15 +15,17 @@ import 'offline_cache_location_dialog.dart';
 
 /// 按平台展示 Android Media3 边播缓存或 Windows media_kit 播放缓冲。
 class CacheManagementPage extends StatefulWidget {
-  /// 创建可注入缓存服务的页面，测试时可传入不依赖 Android 的假服务。
+  /// 创建缓存管理页，测试时可注入缓存服务和用于选择说明文案的平台。
   const CacheManagementPage({
     super.key,
     MediaCacheService? service,
     this.imageCache,
+    this.appPlatform,
   }) : _service = service;
 
   final MediaCacheService? _service;
   final ImageResourceCache? imageCache;
+  final AppPlatform? appPlatform;
 
   /// 创建保存缓存状态、加载状态和操作状态的页面状态。
   @override
@@ -99,8 +103,8 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
         ),
         content: Text(
           status?.storageKind == MediaCacheStorageKind.windowsPlaybackBuffer
-              ? '只清理旧版本遗留的临时磁盘缓冲，不影响离线下载、账号、观看记录和笔记。'
-              : '只清理边播边缓存，不影响手动离线下载、账号、观看记录和笔记。',
+              ? '仅清理临时播放缓冲，不影响离线下载、观看记录和笔记。'
+              : '仅清理边播边缓存，不影响离线下载、观看记录和笔记。',
         ),
         actions: <Widget>[
           TextButton(
@@ -178,7 +182,7 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
             const SizedBox(height: 8),
             Text(
               status.storageKind == MediaCacheStorageKind.windowsPlaybackBuffer
-                  ? '磁盘软阈值：${formatMediaCacheBytes(status.capacityBytes)}（可能超出）'
+                  ? '缓冲阈值：${formatMediaCacheBytes(status.capacityBytes)}'
                   : '容量上限：${formatMediaCacheBytes(status.capacityBytes)}',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -203,7 +207,7 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
             labelText:
                 status.storageKind ==
                     MediaCacheStorageKind.windowsPlaybackBuffer
-                ? '磁盘播放缓冲软阈值'
+                ? '磁盘播放缓冲阈值'
                 : '视频磁盘缓存上限',
             border: const OutlineInputBorder(),
           ),
@@ -247,10 +251,26 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
     );
   }
 
-  /// 创建平台化说明卡片，明确持久边播缓存、临时播放缓冲和离线下载之间的边界。
+  /// 根据缓存后端和平台的网络计费识别能力，展示对应的缓存与预读说明。
   Widget _buildExplanationCard(MediaCacheStatus? status) {
     final bool windowsBuffer =
         status?.storageKind == MediaCacheStorageKind.windowsPlaybackBuffer;
+    final bool supportsMeteredNetworkDetection =
+        PlatformCapabilities.forPlatform(
+          widget.appPlatform ?? AppPlatformDetector.current,
+        ).supportsMeteredNetworkDetection;
+    const String defaultReadAheadExplanation =
+        '当前平台暂不支持自动识别计费网络，将使用默认预读策略；如需省流，可在「个性化设置」中调整画质或编码。';
+    final String readAheadExplanation;
+    if (supportsMeteredNetworkDetection) {
+      readAheadExplanation = windowsBuffer
+          ? '计费网络下自动改用低占用内存缓冲。'
+          : '播放时按网络状态自动调整预读，非计费网络约 30 秒，计费网络约 15 秒。';
+    } else {
+      readAheadExplanation = windowsBuffer
+          ? defaultReadAheadExplanation
+          : '默认约 30 秒正向预读。$defaultReadAheadExplanation';
+    }
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -269,16 +289,13 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
             const SizedBox(height: 8),
             Text(
               windowsBuffer
-                  ? '保留本次播放的磁盘回看缓冲，默认软阈值 512 MB。每 0.5 秒按实际文件大小检查；'
-                        '达到阈值后请求暂停新增磁盘写入，已有文件保留到播放结束，绝不删除活跃文件。'
-                        '检查和播放器响应存在延迟，实际占用可能超过阈值；这不是磁盘硬上限。'
-                        '随后新增数据使用每路前后各 64 MB 的内存预算，独立音视频各有一份，解码内存另计。'
-                        '回看受播放器保留范围限制，范围外需重新联网。内存索引预算不代表磁盘字节。'
-                        '设置在下次打开播放器时生效。关闭后自动清理已结束会话，启动时回收崩溃残留；'
-                        '不是离线下载，不能跨重启复用，不影响手动离线文件。'
-                  : '边播边缓存默认 512 MB，超过上限自动淘汰最久未使用的内容，不是离线下载。'
-                        '当前播放内容和写入中的分片受到保护；全部被占用时暂停新增缓存，继续联网播放。'
-                        '系统也可能清理临时缓存，手动离线下载不参与自动清理。',
+                  ? '保留本次播放的临时磁盘缓冲，默认阈值 512 MB，约 30 秒正向预读。'
+                        '$readAheadExplanation'
+                        '达到阈值后暂停新增写入并改用内存缓冲，实际占用可能略高于阈值。'
+                        '设置在下次打开播放器时生效，不是离线下载，退出后自动清理。'
+                  : '边播边缓存默认 512 MB，超出上限自动清理较早内容，不是离线下载。'
+                        '$readAheadExplanation'
+                        '不影响手动离线下载。',
             ),
           ],
         ),
@@ -293,9 +310,7 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('清空图片缓存？'),
-          content: const Text(
-            '清理头像和封面的临时文件及内存图片。当前图片会隐藏，下次打开页面重新加载；不影响离线视频、笔记和收藏。',
-          ),
+          content: const Text('清理已缓存的头像与封面，下次打开页面时重新加载，不影响离线视频、笔记和收藏。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -385,9 +400,7 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
                       },
               ),
             const SizedBox(height: 8),
-            const Text(
-              '默认 256 MB。超出上限自动清理最久未使用的图片；同一资源跨页面和重启复用，过期时检查更新。不同账号分开使用。',
-            ),
+            const Text('默认 256 MB，超出上限自动清理较早缓存的图片。'),
             const SizedBox(height: 8),
             OutlinedButton.icon(
               key: const Key('clear-image-cache'),
@@ -414,15 +427,13 @@ class _CacheManagementPageState extends State<CacheManagementPage> {
             builder: (context, bytes, _) =>
                 Text('${formatMediaCacheBytes(bytes)} / 8 MB · 仅内存'),
           ),
-          const Text(
-            '用量按字幕文本和时间戳计，不是进程总内存。最多 64 条轨道，5 分钟后重新读取；达到上限按最近使用次序淘汰。临时字幕地址不写入磁盘。',
-          ),
+          const Text('仅保存在内存中，退出后自动清除。'),
           const SizedBox(height: 8),
           OutlinedButton.icon(
             key: const Key('clear-subtitle-cache'),
             onPressed: () {
               CacheLifecycle.clearSubtitles();
-              _showMessage('字幕缓存已清空，当前显示与未完成的字幕请求已撤销。');
+              _showMessage('字幕缓存已清空。');
             },
             icon: const Icon(Icons.subtitles_off_outlined),
             label: const Text('清空字幕并关闭显示'),

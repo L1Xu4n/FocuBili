@@ -4,41 +4,29 @@
 #include <shellapi.h>
 #include <windows.h>
 
-#include <algorithm>
-
 #include "flutter_window.h"
 #include "utils.h"
+#include "window_geometry.h"
 
 namespace {
 
-// 根据主显示器工作区和 DPI 计算逻辑坐标，让首次窗口完整居中且不压住任务栏。
-Win32Window::Point CalculateCenteredOrigin(const Win32Window::Size& size) {
+// 使用主显示器的物理工作区和 DPI，让启动窗口完整居中。
+RECT CalculatePrimaryStartupRect() {
   const POINT primary_point = {0, 0};
   HMONITOR monitor =
       ::MonitorFromPoint(primary_point, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO monitor_info{};
   monitor_info.cbSize = sizeof(monitor_info);
-  if (!::GetMonitorInfo(monitor, &monitor_info)) {
-    return Win32Window::Point(10, 10);
+  if (!::GetMonitorInfoW(monitor, &monitor_info)) {
+    RECT work_area{};
+    if (::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0)) {
+      return CalculateStartupWindowRect(work_area, 1.0);
+    }
+    return CalculateStartupWindowRect({0, 0, 1280, 720}, 1.0);
   }
 
   const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  const double scale_factor = dpi > 0 ? dpi / 96.0 : 1.0;
-  const LONG scaled_width =
-      static_cast<LONG>(size.width * scale_factor);
-  const LONG scaled_height =
-      static_cast<LONG>(size.height * scale_factor);
-  const RECT work_area = monitor_info.rcWork;
-  const LONG physical_x =
-      work_area.left + (work_area.right - work_area.left - scaled_width) / 2;
-  const LONG physical_y =
-      work_area.top + (work_area.bottom - work_area.top - scaled_height) / 2;
-
-  const auto logical_x = static_cast<unsigned int>(std::max<LONG>(
-      0, static_cast<LONG>(physical_x / scale_factor)));
-  const auto logical_y = static_cast<unsigned int>(std::max<LONG>(
-      0, static_cast<LONG>(physical_y / scale_factor)));
-  return Win32Window::Point(logical_x, logical_y);
+  return CalculateStartupWindowRect(monitor_info.rcWork, dpi / 96.0);
 }
 
 // 判断当前进程是否由桌面 WebView 插件创建，仅此子进程可绕过主应用单实例锁。
@@ -107,9 +95,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Size size(1280, 800);
-  Win32Window::Point origin = CalculateCenteredOrigin(size);
-  if (!window.Create(L"焦点哔哩", origin, size)) {
+  const RECT startup_rect = CalculatePrimaryStartupRect();
+  if (!window.CreatePhysical(L"焦点哔哩", startup_rect)) {
     if (single_instance_mutex != nullptr) {
       ::CloseHandle(single_instance_mutex);
     }
