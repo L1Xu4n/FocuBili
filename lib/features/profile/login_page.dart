@@ -23,12 +23,16 @@ class LoginPage extends StatefulWidget {
     super.key,
     this.openOfficialLoginOnStart = false,
     this.platformServices,
+    this.authService,
   });
 
   /// 表示此页是否由“切换账号”打开，并应优先进入 B 站官方网页登录。
   final bool openOfficialLoginOnStart;
 
   final PlatformServices? platformServices;
+
+  /// 测试可注入使用模拟网络和 Cookie 容器的登录服务。
+  final BilibiliAuthService? authService;
 
   /// 创建保存登录方式、Cookie 输入和提交状态的页面状态。
   @override
@@ -37,7 +41,8 @@ class LoginPage extends StatefulWidget {
 
 /// 管理登录方式切换、Cookie 验证和官方网页登录结果。
 class _LoginPageState extends State<LoginPage> {
-  final BilibiliAuthService _authService = BilibiliAuthService();
+  late final BilibiliAuthService _authService =
+      widget.authService ?? BilibiliAuthService();
   final TextEditingController _cookieController = TextEditingController();
   _LoginMode _mode = _LoginMode.phone;
   bool _submitting = false;
@@ -229,7 +234,10 @@ class _LoginPageState extends State<LoginPage> {
             decoration: InputDecoration(
               labelText: 'B 站 Cookie',
               hintText: '需要包含 SESSDATA',
-              helperText: '只粘 SESSDATA 的值也能登录；点赞、投币、收藏还需要 bili_jct。',
+              helperText:
+                  '请优先粘贴完整 Cookie。只粘 SESSDATA 的值也能登录，但会替换当前登录会话，'
+                  '之后点赞、投币、收藏、关注和部分课程功能不可用。',
+              helperMaxLines: 5,
               suffixIcon: IconButton(
                 // Cookie 可见按钮函数只改变本地输入显示方式。
                 onPressed: _toggleCookieVisibility,
