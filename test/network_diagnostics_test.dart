@@ -164,4 +164,69 @@ void main() {
     expect(calls, 1);
     expect(NetworkTrace.events.last['windows_tls_check'], false);
   });
+
+  test(
+    'HTTP 200 still requires a successful JSON code for the specific API',
+    () async {
+      final denied = await NetworkSelfCheck.readApiCode(
+        Stream.fromIterable([
+          utf8.encode('{"code":'),
+          utf8.encode('-352,"data":{"url":"private"}}'),
+        ]),
+      );
+      expect(
+        NetworkSelfCheck.accepts(DiagnosticEndpoint.passport, denied),
+        isFalse,
+      );
+      expect(NetworkSelfCheck.accepts(DiagnosticEndpoint.api, denied), isFalse);
+      expect(NetworkSelfCheck.accepts(DiagnosticEndpoint.api, -101), isTrue);
+      expect(
+        NetworkSelfCheck.accepts(DiagnosticEndpoint.passport, -101),
+        isFalse,
+      );
+      expect(NetworkSelfCheck.accepts(DiagnosticEndpoint.passport, 0), isTrue);
+      for (final invalid in [
+        '{}',
+        '{"code":null}',
+        '{"code":"0"}',
+        'not JSON',
+        '{"code":0}${' ' * 65536}',
+      ]) {
+        await expectLater(
+          NetworkSelfCheck.readApiCode(Stream.value(utf8.encode(invalid))),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+
+  test(
+    'parallel probes only report the retry on the affected request',
+    () async {
+      final recovery = CertificateRecovery(
+        windows: true,
+        systemCheck: (_) async => true,
+      );
+      final slow = Completer<int>();
+      final retries = <String>[];
+      final first = recovery.open(
+        endpoint,
+        () => slow.future,
+        onRetry: () => retries.add('api'),
+      );
+      var calls = 0;
+      final second = await recovery.open(
+        DiagnosticEndpoint.passport.uri,
+        () async {
+          if (calls++ == 0) throw certificate;
+          return 200;
+        },
+        onRetry: () => retries.add('passport'),
+      );
+      slow.complete(200);
+      expect(await first, 200);
+      expect(second, 200);
+      expect(retries, ['passport']);
+    },
+  );
 }

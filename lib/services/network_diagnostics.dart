@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 /// Only fixed labels and numeric status codes may enter the network log.
@@ -128,6 +129,7 @@ class CertificateRecovery {
     Uri uri,
     Future<T> Function() connect, {
     bool Function()? cancelled,
+    void Function()? onRetry,
   }) async {
     final before = _context;
     try {
@@ -143,6 +145,7 @@ class CertificateRecovery {
       NetworkTrace.record(uri, elapsedMs: 0, error: error);
       if (identical(before, _context) && !await _recover(endpoint)) rethrow;
       if (cancelled?.call() == true) rethrow;
+      onRetry?.call();
       return connect();
     }
   }
@@ -213,6 +216,24 @@ class NetworkCheckResult {
 class NetworkSelfCheck {
   static const _limit = Duration(seconds: 5);
 
+  // Do not trust HTTP 200 or optional headers alone. Only the numeric code
+  // leaves this function. In particular, the QR payload is never logged.
+  static Future<int> readApiCode(Stream<List<int>> response) async {
+    final bytes = <int>[];
+    await for (final chunk in response) {
+      if (chunk.length > 64 * 1024 - bytes.length) {
+        throw const FormatException('Oversized diagnostic response');
+      }
+      bytes.addAll(chunk);
+    }
+    final body = jsonDecode(utf8.decode(bytes));
+    if (body is Map && body['code'] is int) return body['code'] as int;
+    throw const FormatException('Invalid diagnostic response');
+  }
+
+  static bool accepts(DiagnosticEndpoint endpoint, int code) =>
+      code == 0 || (endpoint == DiagnosticEndpoint.api && code == -101);
+
   Future<List<NetworkCheckResult>> run() =>
       Future.wait(DiagnosticEndpoint.values.map(_probe));
 
@@ -220,7 +241,7 @@ class NetworkSelfCheck {
     final stages = <String, String>{};
     final watch = Stopwatch()..start();
     final recovery = CertificateRecovery.shared;
-    final before = recovery.context;
+    var retried = false;
     HttpClient? client;
     var stage = 'dns';
     final uri = endpoint.uri;
@@ -239,35 +260,31 @@ class NetworkSelfCheck {
         final http = client = recovery.createClient()
           ..connectionTimeout = _limit;
         return http.getUrl(uri).timeout(_limit);
-      });
+      }, onRetry: () => retried = true);
       stages[stage] = '${watch.elapsedMilliseconds} ms';
-      final refreshed = before != recovery.context;
-      if (refreshed) stages['windows_retry'] = 'verified';
+      if (retried) stages['windows_retry'] = 'verified';
       stage = 'http';
       request.followRedirects = false;
       watch.reset();
       final response = await request.close().timeout(_limit);
       final status = response.statusCode;
-      final code = int.tryParse(
-        response.headers.value('bili-status-code') ?? '',
-      );
       stages[stage] = '$status (${watch.elapsedMilliseconds} ms)';
+      stage = 'body';
+      final code = status == HttpStatus.ok
+          ? await readApiCode(response).timeout(_limit)
+          : null;
       if (code != null) stages['api_code'] = '$code';
       NetworkTrace.record(
         uri,
         elapsedMs: watch.elapsedMilliseconds,
         status: status,
       );
-      final ok =
-          status == 200 &&
-          (code == null ||
-              code == 0 ||
-              (endpoint == DiagnosticEndpoint.api && code == -101));
+      final ok = code != null && accepts(endpoint, code);
       return NetworkCheckResult(
         endpoint,
         stages,
         ok
-            ? (refreshed ? '系统复检后连接正常' : '连接正常')
+            ? (retried ? '系统复检后连接正常' : '连接正常')
             : 'HTTP $status${code == null ? '' : '，接口码 $code'}',
         ok,
       );
@@ -282,7 +299,9 @@ class NetworkSelfCheck {
       return NetworkCheckResult(
         endpoint,
         stages,
-        '${stage.toUpperCase()} · ${issue.label}',
+        error is FormatException
+            ? '接口响应格式异常'
+            : '${stage.toUpperCase()} · ${issue.label}',
         false,
       );
     } finally {
