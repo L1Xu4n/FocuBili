@@ -5,6 +5,8 @@ import 'dart:io';
 import '../models/video_preview.dart';
 import '../models/user_search.dart';
 import 'app_http_client.dart';
+import 'network_diagnostics.dart';
+import 'problem_diagnostics_service.dart';
 import 'bilibili_request_policy.dart';
 import 'bilibili_lookup_exception.dart';
 import 'bilibili_video_metadata_client.dart';
@@ -1076,12 +1078,21 @@ class BilibiliVideoInfoService
         );
       }
       return response.bodyUtf8;
-    } on TimeoutException {
-      throw const BilibiliLookupException('搜索请求超时，请稍后重试。');
-    } on SocketException {
-      throw const BilibiliLookupException('无法连接到视频详情接口，请检查网络后重试。');
-    } on HttpException {
-      throw const BilibiliLookupException('视频详情接口的网络响应异常，请稍后重试。');
+    } on BilibiliLookupException {
+      rethrow;
+    } catch (error) {
+      final issue = NetworkIssue.classify(error);
+      if (issue == NetworkIssue.other) rethrow;
+      unawaited(
+        ProblemDiagnosticsService().recordTransportFailure(
+          uri.path == _videoSearchPath ? 'search_video' : 'public_api',
+          error,
+        ),
+      );
+      throw BilibiliLookupException(
+        '${issue.label}。',
+        isTransportFailure: true,
+      );
     }
   }
 }

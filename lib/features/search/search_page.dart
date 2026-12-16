@@ -472,19 +472,27 @@ class _SearchPageState extends State<SearchPage> {
       _scheduleFilteredPage();
     } on BilibiliLookupException catch (error) {
       if (!current()) return;
+      if (error.isTransportFailure) {
+        // The transport already recorded the specific failure without the query.
+        _showLookupError(error.message);
+        return;
+      }
       _reportSearchError(input, mode, error.message);
-    } catch (_) {
+    } catch (error) {
       if (!current()) return;
-      _reportSearchError(input, mode, '网络连接失败。', display: '搜索失败，请检查网络或稍后再试。');
+      unawaited(
+        _problemDiagnosticsService.recordUnexpectedError(
+          operation: mode == _SearchMode.videos
+              ? 'search_video'
+              : 'search_user',
+          errorType: error.runtimeType.toString(),
+        ),
+      );
+      _showLookupError('搜索处理失败，请稍后重试或查看问题诊断。');
     }
   }
 
-  void _reportSearchError(
-    String input,
-    _SearchMode mode,
-    String reason, {
-    String? display,
-  }) {
+  void _reportSearchError(String input, _SearchMode mode, String reason) {
     if (input.isNotEmpty) {
       unawaited(
         _problemDiagnosticsService.recordNetworkFailure(
@@ -495,7 +503,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
       );
     }
-    _showLookupError(display ?? reason);
+    _showLookupError(reason);
   }
 
   /// 请求下一页并按 BV 号去重追加，失败时保留已经显示的搜索结果。
