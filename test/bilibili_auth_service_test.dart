@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:focubili/features/profile/login_page.dart';
+import 'package:focubili/platform/app_platform.dart';
+import 'package:focubili/platform/platform_services.dart';
 import 'package:focubili/services/bilibili_auth_service.dart';
 import 'package:focubili/services/cache_lifecycle.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -277,6 +281,121 @@ void main() {
     expect(api.requestedCookies, <String>[newCookie]);
     expect(store.replaceCalls, 1);
     expect(store.replacedCookie, newCookie);
+  });
+
+  /// 验证登录页只给符合 SESSDATA 三段结构的单个值补键名，其他输入原样交给服务判断。
+  test('手动粘贴的 SESSDATA 值按三段结构补全键名', () {
+    const Map<String, String> cases = <String, String>{
+      '  4b1a%2C1811202529%2C481cd%2Ab2Cj  ':
+          'SESSDATA=4b1a%2C1811202529%2C481cd%2Ab2Cj',
+      '4b1a,1811202529,481cd*b2Cj': 'SESSDATA=4b1a%2C1811202529%2C481cd%2Ab2Cj',
+      '"4b1a%2C1811202529%2Cab";': 'SESSDATA=4b1a%2C1811202529%2Cab',
+      "'4b1a%2c1811202529%2cab'": 'SESSDATA=4b1a%2c1811202529%2cab',
+      'SESSDATA=abc; bili_jct=csrf;': 'SESSDATA=abc; bili_jct=csrf',
+      'my-password-123': 'my-password-123',
+      'my,password': 'my,password',
+      'pass,1811202529,word': 'pass,1811202529,word',
+      '4b1a,18112025,ab': '4b1a,18112025,ab',
+      '4b1a,1811202529': '4b1a,1811202529',
+      '4b1a,1811202529,': '4b1a,1811202529,',
+      '4b1a,1811202529,ab,cd': '4b1a,1811202529,ab,cd',
+      '4b1a,1811202529,a b': '4b1a,1811202529,a b',
+      '4b1a,1811202529,中文': '4b1a,1811202529,中文',
+      '4b1a,1811202529,a\u0007b': '4b1a,1811202529,a\u0007b',
+      '': '',
+    };
+    cases.forEach((String input, String expected) {
+      expect(normalizePastedCookie(input), expected, reason: input);
+    });
+    expect(
+      () => normalizePastedCookie(' sessdata; '),
+      throwsA(isA<BilibiliAuthException>()),
+    );
+  });
+
+  /// 验证服务入口不补全裸值，备份导入等调用方仍在本地拒绝缺少 SESSDATA 的输入。
+  test('缺少 SESSDATA 键名时不发请求也不替换会话', () async {
+    final _RecordingCookieStore store = _RecordingCookieStore(
+      cookies: 'SESSDATA=old-account',
+    );
+    final _CallbackAuthApi api = _CallbackAuthApi(
+      (String _) async => _activeResponse(),
+    );
+    final BilibiliAuthService service = BilibiliAuthService(
+      cookieStore: store,
+      api: api,
+    );
+
+    for (final String input in <String>[
+      '4b1a%2C1811202529%2Cab',
+      'bili_jct=csrf',
+    ]) {
+      await expectLater(
+        service.loginWithCookie(input),
+        throwsA(isA<BilibiliAuthException>()),
+      );
+    }
+    expect(api.requestedCookies, isEmpty);
+    expect(store.replaceCalls, 0);
+    expect(store.cookies, 'SESSDATA=old-account');
+  });
+
+  /// 验证从登录页提交时，不符合三段结构的误粘内容留在本地，合规输入才会验证并保存。
+  testWidgets('登录页提交误粘内容不发请求，裸值和完整 Cookie 可登录', (WidgetTester tester) async {
+    const Map<String, String?> cases = <String, String?>{
+      'my,password': null,
+      'token%2Cfrom%2Cother-site': null,
+      '4b1a,18112025,ab': null,
+      '4b1a%2C1811202529%2Cab%2Acd': 'SESSDATA=4b1a%2C1811202529%2Cab%2Acd',
+      'SESSDATA=abc; bili_jct=csrf': 'SESSDATA=abc; bili_jct=csrf',
+    };
+    for (final MapEntry<String, String?> entry in cases.entries) {
+      final _RecordingCookieStore store = _RecordingCookieStore(
+        cookies: 'SESSDATA=old-account',
+      );
+      final _CallbackAuthApi api = _CallbackAuthApi(
+        (String _) async => _activeResponse(),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          key: UniqueKey(),
+          home: LoginPage(
+            platformServices: PlatformServices.forPlatform(AppPlatform.macos),
+            authService: BilibiliAuthService(cookieStore: store, api: api),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Cookie'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('会替换当前登录会话'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), entry.key);
+      await tester.ensureVisible(find.text('使用 Cookie 登录'));
+      final String? sent = entry.value;
+      // 保存会话会进入跨测试共用的写入队列，需在真实异步环境中提交并等它完成。
+      await tester.runAsync(() async {
+        await tester.tap(find.text('使用 Cookie 登录'));
+        for (
+          int i = 0;
+          i < 100 && sent != null && store.replaceCalls == 0;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      await tester.pumpAndSettle();
+
+      expect(
+        api.requestedCookies,
+        sent == null ? isEmpty : <String>[sent],
+        reason: entry.key,
+      );
+      expect(store.cookies, sent ?? 'SESSDATA=old-account', reason: entry.key);
+      expect(
+        find.textContaining('没有找到有效的 SESSDATA'),
+        sent == null ? findsOneWidget : findsNothing,
+        reason: entry.key,
+      );
+    }
   });
 
   /// 验证 Windows 官方网页快照无需预判 Cookie 名，只以官方接口的已登录结果为准。

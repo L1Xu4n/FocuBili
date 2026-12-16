@@ -88,6 +88,40 @@ class BilibiliSessionState {
       status == BilibiliSessionStatus.active && account != null;
 }
 
+/// 规范化登录页手动粘贴的 Cookie，只在手动输入入口调用。
+///
+/// Chrome DevTools 复制 Cookie 单元格时默认只得到值，没有 `SESSDATA=` 前缀。
+/// 只有符合「十六进制,10 位过期时间戳,签名」三段结构的单个值才补全键名，
+/// 分隔符可以是逗号或 `%2C`；
+/// 其他内容原样返回，仍由 [BilibiliAuthService.loginWithCookie] 判断。
+/// 补全后的会话只有 SESSDATA，没有 `bili_jct` 和 `DedeUserID`。
+String normalizePastedCookie(String input) {
+  String text = input.trim();
+  while (text.endsWith(';')) {
+    text = text.substring(0, text.length - 1).trimRight();
+  }
+  if (text.length >= 2 &&
+      (text.startsWith('"') || text.startsWith("'")) &&
+      text.endsWith(text[0])) {
+    text = text.substring(1, text.length - 1).trim();
+  }
+  if (text.toUpperCase() == 'SESSDATA') {
+    throw const BilibiliAuthException(
+      '只复制到了 Cookie 名称，请复制 SESSDATA 那一行的 Value。',
+    );
+  }
+  final bool isSessdataValue = RegExp(
+    r'^[0-9a-f]+(,|%2C)\d{10}\1(?:[\w*-]|%2A)+$',
+    caseSensitive: false,
+  ).hasMatch(text);
+  if (!isSessdataValue) {
+    return text;
+  }
+  // DevTools 勾选 "Show URL-decoded" 时复制到的是解码形式，转回 Cookie 原本的编码。
+  final String encoded = text.replaceAll(',', '%2C').replaceAll('*', '%2A');
+  return 'SESSDATA=$encoded';
+}
+
 /// 表示登录操作无法继续，并携带不包含 Cookie 内容的中文说明。
 class BilibiliAuthException implements Exception {
   /// 创建一条不会暴露 Cookie 内容的登录错误说明。
