@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'focus_palette.dart';
 import 'v7_palette.dart';
+
+export 'focus_palette.dart';
 
 /// 集中保存应用主题，避免每个页面重复定义颜色和控件样式。
 abstract final class AppTheme {
@@ -97,6 +100,8 @@ abstract final class AppTheme {
       extensions: [
         AppThemeAccent(seedColor: seedColor),
         tokens,
+        // 桌面端调色板扩展（浅深两套），供 FocusKit 等桌面组件取色。
+        brightness == Brightness.dark ? FocusPalette.dark : FocusPalette.light,
       ],
       scaffoldBackgroundColor: tokens.bg,
       switchTheme: SwitchThemeData(
