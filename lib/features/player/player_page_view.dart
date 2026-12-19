@@ -673,40 +673,29 @@ extension _PlayerPageView on _PlayerPageState {
                                       ];
                                     },
                                   ),
-                                SizedBox(
-                                  height: controlSize.button,
-                                  child: PopupMenuButton<double>(
-                                    key: const Key('speed-menu'),
-                                    initialValue: _playbackSpeed,
-                                    tooltip: '播放倍速',
-                                    padding: EdgeInsets.zero,
-                                    // 菜单使用短动画，避免点击控制项后仍感觉慢半拍。
-                                    popUpAnimationStyle:
-                                        _PlayerControlsCoordinator
-                                            ._playerPopupMenuAnimationStyle,
-                                    // 倍速菜单选择函数把用户选择交给原生播放器。
-                                    onSelected: (double speed) =>
-                                        unawaited(_changePlaybackSpeed(speed)),
-                                    // 倍速菜单读取本机自定义档位，始终保留 1x。
-                                    itemBuilder: (BuildContext context) {
-                                      return _playbackPreferences.playbackSpeeds
-                                          .map(
-                                            (double speed) =>
-                                                PopupMenuItem<double>(
-                                                  key: Key('speed-$speed'),
-                                                  value: speed,
-                                                  child: Text(
-                                                    _formatSpeed(speed),
-                                                  ),
-                                                ),
-                                          )
-                                          .toList(growable: false);
-                                    },
+                                PlayerHoverMenu(
+                                  key: const Key('speed-menu'),
+                                  width: 120,
+                                  trigger: SizedBox(
+                                    height: controlSize.button,
                                     child: PlayerControlLabel(
                                       scale: controlSize.scale,
                                       text: _formatSpeed(_playbackSpeed),
                                     ),
                                   ),
+                                  entries: () => _playbackPreferences
+                                      .playbackSpeeds
+                                      .map(
+                                        (double speed) => PlayerMenuOption(
+                                          key: Key('speed-$speed'),
+                                          label: _formatSpeed(speed),
+                                          selected: speed == _playbackSpeed,
+                                          onTap: () => unawaited(
+                                            _changePlaybackSpeed(speed),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(growable: false),
                                 ),
                                 PlayerCompactIconButton(
                                   scale: controlSize.scale,
