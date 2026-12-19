@@ -22,6 +22,12 @@ abstract final class AdaptiveLayout {
   /// 平板工作台为触控提供稍宽的侧栏。
   static const double touchNavigationWidth = 84;
 
+  /// 紧凑工作台侧边导航的固定宽度（桌面端设计稿：窄屏仍保持 88dp 图标竖栏）。
+  static const double compactNavigationWidth = 88;
+
+  /// 宽屏工作台展开侧边导航的固定宽度（图标 + 文字横排）。
+  static const double expandedNavigationWidth = 216;
+
   /// 搜索工作台左侧条件区的舒适宽度。
   static const double searchSidebarWidth = 320;
 
@@ -63,6 +69,16 @@ abstract final class AdaptiveLayout {
       isDesktopPlatform(platform)
       ? desktopNavigationWidth
       : touchNavigationWidth;
+
+  /// 按窗口尺寸选择侧栏宽度：够宽时展开成「图标 + 文字」，否则保持紧凑竖栏。
+  ///
+  /// 与 [workspaceNavigationWidth]（按平台输入方式）互补：
+  /// 桌面端还需要随窗口宽度在 88 / 216 两档之间切换。
+  static double workspaceNavigationWidthForSize(Size size) {
+    return usesExpandedWorkspace(size)
+        ? expandedNavigationWidth
+        : compactNavigationWidth;
+  }
 
   /// 根据可用宽度返回手机、平板和宽屏三档基础页边距。
   static double pageHorizontalPadding(
