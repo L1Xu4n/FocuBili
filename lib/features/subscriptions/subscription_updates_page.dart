@@ -932,7 +932,7 @@ class _SubscriptionSettingsPageState extends State<SubscriptionSettingsPage> {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _AddSourceDialog(service: _service),
+      builder: (_) => SubscriptionAddSourceDialog(service: _service),
     );
   });
 
@@ -1430,15 +1430,21 @@ class SubscriptionSourceImage extends StatelessWidget {
   }
 }
 
-class _AddSourceDialog extends StatefulWidget {
-  const _AddSourceDialog({required this.service, this.initialSource});
+class SubscriptionAddSourceDialog extends StatefulWidget {
+  const SubscriptionAddSourceDialog({
+    super.key,
+    required this.service,
+    this.initialSource,
+  });
   final SubscriptionSource? initialSource;
   final SubscriptionService service;
   @override
-  State<_AddSourceDialog> createState() => _AddSourceDialogState();
+  State<SubscriptionAddSourceDialog> createState() =>
+      SubscriptionAddSourceDialogState();
 }
 
-class _AddSourceDialogState extends State<_AddSourceDialog> {
+class SubscriptionAddSourceDialogState
+    extends State<SubscriptionAddSourceDialog> {
   final _input = TextEditingController(), _mid = TextEditingController();
   SubscriptionKind _kind = SubscriptionKind.creator;
   bool _busy = false;
@@ -1719,8 +1725,10 @@ class _FocusSubscriptionButtonState extends State<FocusSubscriptionButton> {
         await showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (_) =>
-              _AddSourceDialog(service: _service, initialSource: source),
+          builder: (_) => SubscriptionAddSourceDialog(
+            service: _service,
+            initialSource: source,
+          ),
         );
       }
     } catch (error) {
