@@ -34,35 +34,32 @@ class _DanmakuLayoutItem {
   final double textHeight;
   final TextPainter fillPainter;
   final TextPainter? outlinePainter;
-
-  /// 释放 TextPainter 持有的段落缓存，切换分P、尺寸或样式后不会持续占用旧画布资源。
-  void dispose() {
-    fillPainter.dispose();
-    outlinePainter?.dispose();
-  }
 }
 
-/// 缓存当前弹幕片段在指定画布尺寸下的车道与文字布局，减少逐帧 CPU 和内存分配。
+/// 以画布宽度、实际轨道数及内容/样式缓存弹幕规划，避免折叠动画逐帧重排文字。
 class _DanmakuLanePlanner {
   List<DanmakuEntry>? _cachedEntries;
-  Size? _cachedSize;
+  double? _cachedCanvasWidth;
+  int? _cachedLaneCount;
   DanmakuPreferences? _cachedPreferences;
   List<_DanmakuLayoutItem> _cachedItems = const <_DanmakuLayoutItem>[];
+  List<DanmakuEntry> _orderedEntries = const <DanmakuEntry>[];
+  List<double?> _textWidths = const <double?>[];
+  Map<int, _DanmakuTextLayout> _textLayouts = <int, _DanmakuTextLayout>{};
 
-  /// 清除旧分P、旧尺寸或旧样式的规划结果，并释放全部段落缓存。
+  /// 释放段落资源，并清除旧内容、宽度和样式的所有规划结果。
   void clear() {
-    _disposeCachedItems();
+    for (final _DanmakuTextLayout layout in _textLayouts.values) {
+      layout.dispose();
+    }
+    _textLayouts.clear();
     _cachedEntries = null;
-    _cachedSize = null;
+    _cachedCanvasWidth = null;
+    _cachedLaneCount = null;
     _cachedPreferences = null;
     _cachedItems = const <_DanmakuLayoutItem>[];
-  }
-
-  /// 释放当前缓存里的文字段落；重复调用也保持安全。
-  void _disposeCachedItems() {
-    for (final _DanmakuLayoutItem item in _cachedItems) {
-      item.dispose();
-    }
+    _orderedEntries = const <DanmakuEntry>[];
+    _textWidths = const <double?>[];
   }
 
   /// 按时间顺序规划弹幕车道；没有安全车道时丢弃该条，默认不让文字互相覆盖。
@@ -71,18 +68,63 @@ class _DanmakuLanePlanner {
     Size size,
     DanmakuPreferences preferences,
   ) {
-    if (identical(_cachedEntries, entries) &&
-        _cachedSize == size &&
-        identical(_cachedPreferences, preferences)) {
-      return _cachedItems;
-    }
-    _disposeCachedItems();
     final double laneHeight = preferences.fontSize * 1.55;
     final double displayHeight = size.height * preferences.displayArea;
     final int laneCount = (displayHeight / laneHeight)
         .floor()
         .clamp(1, preferences.laneCount)
         .toInt();
+    // 高度本身只影响绘制时的裁切与顶部位置；仅实际车道数参与碰撞规划。
+    final bool sameTextBasis =
+        _cachedCanvasWidth == size.width &&
+        identical(_cachedPreferences, preferences);
+    final bool sameTextLayout =
+        sameTextBasis && identical(_cachedEntries, entries);
+    if (sameTextLayout && _cachedLaneCount == laneCount) {
+      return _cachedItems;
+    }
+
+    int retainedPlanCount = 0;
+    if (!sameTextLayout) {
+      // Stable ordering lets the previous segment's suffix match even when
+      // several comments have the same timestamp.
+      final indexed = entries.indexed.toList()
+        ..sort((left, right) {
+          final int order = left.$2.position.compareTo(right.$2.position);
+          return order == 0 ? left.$1.compareTo(right.$1) : order;
+        });
+      final ordered = indexed.map((item) => item.$2).toList(growable: false);
+      final int retainedStart = sameTextBasis
+          ? _retainedSuffixStart(ordered)
+          : -1;
+      if (retainedStart >= 0) {
+        final int retainedCount = _orderedEntries.length - retainedStart;
+        final widths = List<double?>.filled(ordered.length, null);
+        widths.setRange(0, retainedCount, _textWidths, retainedStart);
+        // Only accepted text layouts own painters. Move the retained ones to
+        // their new source index; release discarded layouts exactly once.
+        final layouts = <int, _DanmakuTextLayout>{};
+        for (final entry in _textLayouts.entries) {
+          if (entry.key < retainedStart) {
+            entry.value.dispose();
+          } else {
+            layouts[entry.key - retainedStart] = entry.value;
+          }
+        }
+        _textWidths = widths;
+        _textLayouts = layouts;
+        if (_cachedLaneCount == laneCount) {
+          retainedPlanCount = retainedCount;
+        }
+      } else {
+        clear();
+        _textWidths = List<double?>.filled(ordered.length, null);
+      }
+      _cachedEntries = entries;
+      _cachedCanvasWidth = size.width;
+      _cachedPreferences = preferences;
+      _orderedEntries = ordered;
+    }
     final List<_DanmakuScrollingLaneState?> scrollingLanes =
         List<_DanmakuScrollingLaneState?>.filled(laneCount, null);
     final int travelDurationMilliseconds =
@@ -91,25 +133,53 @@ class _DanmakuLanePlanner {
       travelDuration: Duration(milliseconds: travelDurationMilliseconds),
       maximumVisibleEntries: _maximumVisibleDanmakuEntries,
     );
-    final List<DanmakuEntry> ordered = List<DanmakuEntry>.from(entries)
-      ..sort(
-        (DanmakuEntry left, DanmakuEntry right) =>
-            left.position.compareTo(right.position),
-      );
     final List<_DanmakuLayoutItem> items = <_DanmakuLayoutItem>[];
-    for (final DanmakuEntry entry in ordered) {
-      final _DanmakuTextLayout textLayout = _buildTextLayout(
-        entry,
-        size.width,
-        preferences,
-      );
+    final Map<int, _DanmakuTextLayout> nextLayouts =
+        <int, _DanmakuTextLayout>{};
+    if (retainedPlanCount > 0) {
+      // Carry prior decisions (including previously dropped entries). Seed the
+      // scheduler and lanes with the accepted layout objects, preserving their
+      // launch times and trajectories while new comments are appended.
+      final previousItems = <TextPainter, _DanmakuLayoutItem>{
+        for (final item in _cachedItems) item.fillPainter: item,
+      };
+      for (int index = 0; index < retainedPlanCount; index += 1) {
+        final layout = _textLayouts.remove(index);
+        if (layout == null) {
+          continue;
+        }
+        final item = previousItems[layout.fillPainter]!;
+        nextLayouts[index] = layout;
+        items.add(item);
+        launchScheduler.commit(item.startsAt);
+        scrollingLanes[item.lane] = _DanmakuScrollingLaneState(
+          startedAt: item.startsAt.inMilliseconds,
+          textWidth: item.textWidth,
+        );
+      }
+    }
+    for (
+      int index = retainedPlanCount;
+      index < _orderedEntries.length;
+      index += 1
+    ) {
+      final DanmakuEntry entry = _orderedEntries[index];
       final Duration? scheduledStart = launchScheduler.candidateFor(
         entry.position,
       );
       if (scheduledStart == null) {
-        textLayout.dispose();
         continue;
       }
+      // 轨道数变化时复用已有段落与宽度。只保留入轨段落；被丢弃条目仅缓存
+      // 宽度，避免在收缩/展开画布时长期持有高密度弹幕的全部 TextPainter。
+      final _DanmakuTextLayout? cachedLayout = _textLayouts[index];
+      _DanmakuTextLayout? textLayout = cachedLayout;
+      final double textWidth = _textWidths[index] ??=
+          (textLayout ??= _buildTextLayout(
+            entry,
+            size.width,
+            preferences,
+          )).width;
       final int startedAt = scheduledStart.inMilliseconds;
       final int preferredLane =
           (startedAt ~/ 100 + entry.content.hashCode).abs() % laneCount;
@@ -117,15 +187,20 @@ class _DanmakuLanePlanner {
       final int lane = _findScrollingLane(
         laneStates: scrollingLanes,
         startedAt: startedAt,
-        newTextWidth: textLayout.width,
+        newTextWidth: textWidth,
         canvasWidth: size.width,
         durationMilliseconds: travelDurationMilliseconds,
         preferredLane: preferredLane,
       );
       if (lane < 0) {
-        textLayout.dispose();
+        if (cachedLayout == null) {
+          textLayout?.dispose();
+        }
         continue;
       }
+      textLayout ??= _buildTextLayout(entry, size.width, preferences);
+      _textLayouts.remove(index);
+      nextLayouts[index] = textLayout;
       launchScheduler.commit(scheduledStart);
       scrollingLanes[lane] = _DanmakuScrollingLaneState(
         startedAt: startedAt,
@@ -147,11 +222,39 @@ class _DanmakuLanePlanner {
       (_DanmakuLayoutItem left, _DanmakuLayoutItem right) =>
           left.startsAt.compareTo(right.startsAt),
     );
-    _cachedEntries = entries;
-    _cachedSize = size;
-    _cachedPreferences = preferences;
+    // 仍在新规划中的段落已转移至 nextLayouts，释放其余不再入轨的段落。
+    for (final _DanmakuTextLayout layout in _textLayouts.values) {
+      layout.dispose();
+    }
+    _textLayouts = nextLayouts;
+    _cachedLaneCount = laneCount;
     _cachedItems = List<_DanmakuLayoutItem>.unmodifiable(items);
     return _cachedItems;
+  }
+
+  /// A continuous render window drops an old prefix and/or appends a new
+  /// suffix. An unrelated source replacement must not inherit the old plan.
+  int _retainedSuffixStart(List<DanmakuEntry> ordered) {
+    if (ordered.isEmpty || _orderedEntries.isEmpty) {
+      return -1;
+    }
+    final int start = _orderedEntries.indexWhere(
+      (entry) => identical(entry, ordered.first),
+    );
+    if (start < 0) {
+      return -1;
+    }
+    final int retained = _orderedEntries.length - start;
+    if (retained > ordered.length ||
+        (start == 0 && retained == ordered.length)) {
+      return -1;
+    }
+    for (int i = 0; i < retained; i++) {
+      if (!identical(_orderedEntries[start + i], ordered[i])) {
+        return -1;
+      }
+    }
+    return start;
   }
 
   /// 为单条弹幕创建可重复绘制的填充与描边段落，重复内容会附带合并计数。
@@ -262,7 +365,7 @@ class _DanmakuLanePlanner {
   }
 }
 
-/// 临时持有一条弹幕新建的文字段落，在成功入轨后把所有权交给布局项。
+/// 持有一条弹幕的文字段落，由规划器在尺寸或内容失效时释放。
 class _DanmakuTextLayout {
   /// 创建已经完成 layout 的填充与可选描边画笔。
   const _DanmakuTextLayout({
@@ -277,7 +380,7 @@ class _DanmakuTextLayout {
   final TextPainter fillPainter;
   final TextPainter? outlinePainter;
 
-  /// 没有进入车道时立即释放两个段落，避免高密度被丢弃弹幕产生内存压力。
+  /// 释放不再需要的段落，避免高密度弹幕产生持续内存压力。
   void dispose() {
     fillPainter.dispose();
     outlinePainter?.dispose();

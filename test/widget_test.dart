@@ -2151,6 +2151,165 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  /// 实际详情滚动会改变画布高度；可用轨道数不变时必须复用同一规划。
+  testWidgets('竖屏上滑时复用弹幕布局缓存', (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(450, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      DanmakuPreferencesService.storageKey:
+          '{"enabled":true,"laneCount":2,"displayArea":1}',
+    });
+    final overlay = _FakePlayerOverlayService(
+      tracksResult: const SubtitleTrackLoadResult.empty(),
+      cuesResult: const SubtitleCueLoadResult.empty(),
+      danmakuResult: DanmakuSegmentLoadResult(
+        status: DanmakuLoadStatus.available,
+        message: '',
+        segmentIndex: 1,
+        entries: List<DanmakuEntry>.generate(
+          120,
+          (int index) => DanmakuEntry(
+            position: Duration(milliseconds: 1000 + index * 750),
+            content: '测试弹幕 $index',
+            color: 0xFFFFFF,
+            mode: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlayerPage(
+          video: _createCollectionVideo(),
+          playbackService: _FakePlaybackService(),
+          playerOverlayService: overlay,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final Finder canvas = find.byKey(const Key('danmaku-canvas'));
+    final dynamic painter = tester.widget<CustomPaint>(canvas).painter;
+    final Size initialSize = tester.getSize(canvas);
+    final List<dynamic> before = painter.lanePlanner.plan(
+      painter.entries,
+      initialSize,
+      painter.preferences,
+    );
+    expect(before, isNotEmpty);
+
+    final Finder scroll = find
+        .descendant(
+          of: find.byKey(const Key('collapsing-player-scroll')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    tester.state<ScrollableState>(scroll).position.jumpTo(12);
+    await tester.pump();
+    final Size nextSize = tester.getSize(canvas);
+    expect(nextSize.height, lessThan(initialSize.height));
+    expect(nextSize.width, initialSize.width);
+    final dynamic nextPainter = tester.widget<CustomPaint>(canvas).painter;
+    expect(
+      nextPainter.lanePlanner.plan(
+        nextPainter.entries,
+        nextSize,
+        nextPainter.preferences,
+      ),
+      same(before),
+    );
+    expect(overlay.danmakuSegmentRequests, <int>[1]);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  /// 规划只在实际轨道、宽度、内容或样式改变时失效，缩减轨道仍应安全避让。
+  testWidgets('弹幕轨道变化复用文字布局且正确失效', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      DanmakuPreferencesService.storageKey: '{"enabled":true}',
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PlayerPage(
+          video: VideoPreview.placeholder(),
+          playbackService: _FakePlaybackService(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dynamic painter = tester
+        .widget<CustomPaint>(find.byKey(const Key('danmaku-canvas')))
+        .painter;
+    final dynamic planner = painter.lanePlanner;
+    final dynamic prefs = painter.preferences.copyWith(
+      fontSize: 20.0,
+      displayArea: 1.0,
+      laneCount: 6,
+    );
+    final List<DanmakuEntry> entries = List<DanmakuEntry>.generate(
+      8,
+      (int index) => DanmakuEntry(
+        position: const Duration(seconds: 10),
+        content: '测试文字 $index',
+        color: 0xFFFFFF,
+        mode: 1,
+      ),
+    );
+    final List<dynamic> wide = planner.plan(
+      entries,
+      const Size(320, 125),
+      prefs,
+    );
+    expect(wide, hasLength(4));
+    expect(planner.plan(entries, const Size(320, 130), prefs), same(wide));
+
+    final List<dynamic> narrow = planner.plan(
+      entries,
+      const Size(320, 63),
+      prefs,
+    );
+    expect(narrow, isNot(same(wide)));
+    expect(narrow, hasLength(2));
+    expect(narrow.map((item) => item.lane).toSet(), <int>{0, 1});
+    for (final dynamic item in narrow) {
+      final dynamic previous = wide.firstWhere(
+        (old) => identical(old.entry, item.entry),
+      );
+      expect(item.fillPainter, same(previous.fillPainter));
+      expect(item.outlinePainter, same(previous.outlinePainter));
+    }
+
+    final List<dynamic> resized = planner.plan(
+      entries,
+      const Size(300, 63),
+      prefs,
+    );
+    expect(resized, isNot(same(narrow)));
+    expect(resized.first.fillPainter, isNot(same(narrow.first.fillPainter)));
+    final dynamic changedPrefs = prefs.copyWith(strokeWidth: 0.0);
+    final List<dynamic> restyled = planner.plan(
+      entries,
+      const Size(300, 63),
+      changedPrefs,
+    );
+    expect(restyled, isNot(same(resized)));
+    expect(restyled.every((item) => item.outlinePainter == null), isTrue);
+    final List<DanmakuEntry> updated = List<DanmakuEntry>.of(entries);
+    final List<dynamic> replaced = planner.plan(
+      updated,
+      const Size(300, 63),
+      changedPrefs,
+    );
+    expect(replaced, isNot(same(restyled)));
+    expect(replaced.first.fillPainter, isNot(same(restyled.first.fillPainter)));
+    planner.clear();
+    expect(
+      planner.plan(updated, const Size(300, 63), changedPrefs),
+      isNot(same(replaced)),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   /// 验证画面右侧双击会触发五秒快进手势。
   testWidgets('播放器右侧双击会快进五秒', (WidgetTester tester) async {
     await tester.pumpWidget(
@@ -7361,6 +7520,116 @@ void main() {
       '未来弹幕',
     ]);
   });
+
+  testWidgets(
+    'danmaku travels continuously across segment boundary and resets on seek',
+    (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      await tester.binding.setSurfaceSize(const Size(1080, 2400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      DanmakuEntry entry(int seconds, String content) => DanmakuEntry(
+        position: Duration(seconds: seconds),
+        content: content,
+        color: 0xFFFFFF,
+        mode: 1,
+      );
+      final first = <DanmakuEntry>[entry(341, 'expired'), entry(359, 'tail')];
+      final second = <DanmakuEntry>[entry(360, 'next'), entry(370, 'later')];
+      final overlayService = _FakePlayerOverlayService(
+        tracksResult: const SubtitleTrackLoadResult.empty(),
+        cuesResult: const SubtitleCueLoadResult.empty(),
+        danmakuLoader: (index) async => DanmakuSegmentLoadResult(
+          status: DanmakuLoadStatus.available,
+          message: '',
+          segmentIndex: index,
+          entries: index == 1 ? first : second,
+        ),
+      );
+      final playbackService = _FakePlaybackService(
+        duration: const Duration(minutes: 12, seconds: 10),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            video: VideoPreview.placeholder(),
+            playbackService: playbackService,
+            playerOverlayService: overlayService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      playbackService.emitPosition(const Duration(seconds: 340));
+      await tester.pump();
+      final fullscreenButton = tester.widget<IconButton>(
+        find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == '进入全屏',
+        ),
+      );
+      fullscreenButton.onPressed!();
+      await tester.pumpAndSettle();
+      tester
+          .widget<IconButton>(find.byKey(const Key('danmaku-toggle')))
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(overlayService.danmakuSegmentRequests, [1, 2]);
+
+      final canvas = find.byKey(const Key('danmaku-canvas'));
+      List<String> renderedContents() {
+        final dynamic painter = tester.widget<CustomPaint>(canvas).painter;
+        return List<DanmakuEntry>.from(
+          painter.entries as List<dynamic>,
+        ).map((entry) => entry.content).toList();
+      }
+
+      dynamic layoutFor(String content) {
+        final dynamic painter = tester.widget<CustomPaint>(canvas).painter;
+        final List<dynamic> layouts =
+            painter.lanePlanner.plan(
+                  painter.entries,
+                  tester.getSize(canvas),
+                  painter.preferences,
+                )
+                as List<dynamic>;
+        return layouts.singleWhere((item) => item.entry.content == content);
+      }
+
+      Future<void> advance(int seconds) async {
+        playbackService.emitPosition(Duration(seconds: seconds));
+        await tester.pump();
+      }
+
+      await playbackService.play();
+      await tester.pump();
+      for (var seconds = 343; seconds <= 358; seconds += 3) {
+        await advance(seconds);
+      }
+      await advance(359);
+      final dynamic tail = layoutFor('tail');
+      final Duration start = tail.startsAt as Duration;
+      final int lane = tail.lane as int;
+      expect(renderedContents(), ['expired', 'tail']);
+
+      await advance(360);
+      expect(renderedContents(), ['tail', 'next', 'later']);
+      expect(layoutFor('tail'), same(tail));
+      expect(layoutFor('tail').startsAt, start);
+      expect(layoutFor('tail').lane, lane);
+      final dynamic later = layoutFor('later');
+
+      for (final seconds in [362, 365, 368, 371]) {
+        await advance(seconds);
+      }
+      expect(renderedContents(), ['next', 'later']);
+      expect(layoutFor('later'), same(later));
+
+      await advance(361); // Backwards seek: do not replay the previous tail.
+      expect(renderedContents(), ['later']);
+      expect(layoutFor('later'), isNot(same(later)));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   /// 验证输入法压缩搜索页面时，固定控件和空状态都不会产生黄黑溢出标记。
   testWidgets('搜索输入法出现时页面不会布局溢出', (WidgetTester tester) async {

@@ -25,6 +25,9 @@ class DanmakuPresentationWindow {
     final int segmentIndex = DanmakuSegmentLoadResult.segmentIndexForPosition(
       safePosition,
     );
+    // A new playback presentation must not inherit a previously visited
+    // future segment's late-load or seek floor.
+    _segmentFloors.clear();
     _segmentFloors[segmentIndex] = safePosition;
   }
 
@@ -84,5 +87,64 @@ class DanmakuPresentationWindow {
           (safeIndex - 1) *
           DanmakuSegmentLoadResult.segmentDuration.inMilliseconds,
     );
+  }
+}
+
+/// A bounded, stable render window for a continuous playback presentation.
+/// Segment requests remain independent: only the tail of the segment that was
+/// just rendered may overlap the new one. A late response for an old segment
+/// must never introduce previously unseen comments in the middle of the screen.
+class DanmakuSegmentRenderWindow {
+  int? _segmentIndex;
+  List<DanmakuEntry> _current = const <DanmakuEntry>[];
+  List<DanmakuEntry> _carry = const <DanmakuEntry>[];
+  List<DanmakuEntry> _entries = const <DanmakuEntry>[];
+
+  void clear() {
+    _segmentIndex = null;
+    _current = const <DanmakuEntry>[];
+    _carry = const <DanmakuEntry>[];
+    _entries = const <DanmakuEntry>[];
+  }
+
+  List<DanmakuEntry> entriesFor({
+    required Duration position,
+    required List<DanmakuEntry> currentEntries,
+    required Duration carryDuration,
+  }) {
+    final int segmentIndex = DanmakuSegmentLoadResult.segmentIndexForPosition(
+      position,
+    );
+    final Duration boundary = DanmakuPresentationWindow.startOfSegment(
+      segmentIndex,
+    );
+    bool changed = !identical(_current, currentEntries);
+    if (_segmentIndex != segmentIndex) {
+      final Duration earliest = boundary - carryDuration;
+      _carry = _segmentIndex == segmentIndex - 1
+          ? List<DanmakuEntry>.unmodifiable(
+              _current.where(
+                (entry) =>
+                    entry.position >= earliest && entry.position < boundary,
+              ),
+            )
+          : const <DanmakuEntry>[];
+      _segmentIndex = segmentIndex;
+      changed = true;
+    }
+    if (_carry.isNotEmpty && position >= boundary + carryDuration) {
+      _carry = const <DanmakuEntry>[];
+      changed = true;
+    }
+    _current = currentEntries;
+    if (changed) {
+      _entries = _carry.isEmpty
+          ? _current
+          : List<DanmakuEntry>.unmodifiable(<DanmakuEntry>[
+              ..._carry,
+              ..._current,
+            ]);
+    }
+    return _entries;
   }
 }

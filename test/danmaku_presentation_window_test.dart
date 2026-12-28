@@ -103,4 +103,62 @@ void main() {
     window.clear();
     expect(window.floorForSegment(2), const Duration(minutes: 6));
   });
+
+  test('segment render window retains only its previous visible tail', () {
+    final window = DanmakuSegmentRenderWindow();
+    final oldEarly = _entry(340, 'old');
+    final oldTail = _entry(359, 'tail');
+    final nextStart = _entry(360, 'next');
+    final nextTail = _entry(719, 'second tail');
+    final thirdStart = _entry(720, 'third');
+    const carry = Duration(seconds: 11);
+    final first = <DanmakuEntry>[oldEarly, oldTail];
+    final second = <DanmakuEntry>[nextStart, nextTail];
+    final third = <DanmakuEntry>[thirdStart];
+
+    List<DanmakuEntry> render(int seconds, List<DanmakuEntry> entries) =>
+        window.entriesFor(
+          position: Duration(seconds: seconds),
+          currentEntries: entries,
+          carryDuration: carry,
+        );
+
+    expect(render(359, first), same(first));
+    final overlap = render(360, second);
+    expect(overlap, [oldTail, nextStart, nextTail]);
+    expect(render(361, second), same(overlap));
+    expect(render(371, second), same(second));
+    expect(render(719, second), same(second));
+    expect(render(720, third), [nextTail, thirdStart]);
+    expect(render(731, third), same(third));
+  });
+
+  test('late next segment can arrive without discarding the old tail', () {
+    final window = DanmakuSegmentRenderWindow();
+    final tail = _entry(359, 'tail');
+    final next = _entry(362, 'next');
+    const carry = Duration(seconds: 11);
+    List<DanmakuEntry> render(int seconds, List<DanmakuEntry> entries) =>
+        window.entriesFor(
+          position: Duration(seconds: seconds),
+          currentEntries: entries,
+          carryDuration: carry,
+        );
+
+    render(359, [tail]);
+    expect(render(360, const []), [tail]);
+    expect(render(362, [next]), [tail, next]);
+    window.clear(); // Explicit seek/disable/part change starts a new epoch.
+    expect(render(362, [next]), [next]);
+    expect(render(720, const []), isEmpty);
+  });
+
+  test('seeking back resets stale future segment floors', () {
+    final window = DanmakuPresentationWindow();
+    window.restartFrom(const Duration(seconds: 380));
+    expect(window.floorForSegment(2), const Duration(seconds: 380));
+    window.restartFrom(const Duration(seconds: 350));
+    expect(window.floorForSegment(2), const Duration(seconds: 360));
+    expect(window.floorForSegment(1), const Duration(seconds: 350));
+  });
 }

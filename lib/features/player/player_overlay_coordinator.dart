@@ -83,6 +83,8 @@ mixin _PlayerOverlayCoordinator
   final _DanmakuLanePlanner _danmakuLanePlanner = _DanmakuLanePlanner();
   final DanmakuPresentationWindow _danmakuPresentationWindow =
       DanmakuPresentationWindow();
+  final DanmakuSegmentRenderWindow _danmakuRenderWindow =
+      DanmakuSegmentRenderWindow();
   Duration _danmakuPositionAnchor = Duration.zero;
   late final PlayerOverlayService _playerOverlayService;
   late final DanmakuPreferencesService _danmakuPreferencesService;
@@ -108,6 +110,8 @@ mixin _PlayerOverlayCoordinator
     _subtitleSelection.dispose();
     _subtitlePreviewViewport.dispose();
     _danmakuFrameController.dispose();
+    _danmakuLanePlanner.clear();
+    _danmakuRenderWindow.clear();
   }
 
   /// 启动时恢复全局弹幕配置；旧用户或读取失败由服务返回默认值，页面仍可正常播放。
@@ -148,22 +152,20 @@ mixin _PlayerOverlayCoordinator
     final Duration presentationStart = _currentDanmakuTimelinePosition();
     if (shouldRestartPresentation) {
       _danmakuPresentationWindow.restartFrom(presentationStart);
+      _danmakuRenderWindow.clear();
     }
     _danmakuPreferencesChangedByUser = true;
     setState(() {
       _danmakuPreferences = preferences;
-      if (filteringRulesChanged) {
+      if (filteringRulesChanged || shouldRestartPresentation) {
         _rebuildDanmakuSegments();
-      } else if (shouldRestartPresentation) {
-        _rebuildDanmakuSegment(
-          DanmakuSegmentLoadResult.segmentIndexForPosition(presentationStart),
-        );
       }
     });
     _danmakuLanePlanner.clear();
     unawaited(_persistDanmakuPreferences(preferences));
 
     if (!preferences.enabled) {
+      _danmakuRenderWindow.clear();
       _danmakuFrameController.stop();
       _danmakuFrameController.value = 0;
       return;
@@ -260,10 +262,8 @@ mixin _PlayerOverlayCoordinator
       return;
     }
     _danmakuPresentationWindow.restartFrom(position);
-    final int segmentIndex = DanmakuSegmentLoadResult.segmentIndexForPosition(
-      position,
-    );
-    _rebuildDanmakuSegment(segmentIndex);
+    _danmakuRenderWindow.clear();
+    _rebuildDanmakuSegments();
     _danmakuLanePlanner.clear();
   }
 
@@ -296,6 +296,7 @@ mixin _PlayerOverlayCoordinator
     _danmakuSegmentFailureCounts.clear();
     _danmakuSegmentRetryAfter.clear();
     _danmakuPresentationWindow.clear();
+    _danmakuRenderWindow.clear();
     _danmakuLanePlanner.clear();
   }
 
@@ -431,15 +432,25 @@ mixin _PlayerOverlayCoordinator
     _danmakuPresentationWindow.forgetSegment(segmentIndex);
   }
 
-  /// 返回当前六分钟片段的真实弹幕列表；未加载、为空或关闭弹幕时返回空列表。
+  /// 连续播放跨段时，保留已显示片段的尾部，直到其走完屏幕。
   List<DanmakuEntry> _currentDanmakuEntries() {
     if (!_danmakuEnabled) {
       return const <DanmakuEntry>[];
     }
+    final Duration position = _playbackSnapshot.position;
     final int segmentIndex = DanmakuSegmentLoadResult.segmentIndexForPosition(
-      _currentDanmakuTimelinePosition(),
+      position,
     );
-    return _danmakuSegments[segmentIndex] ?? const <DanmakuEntry>[];
+    return _danmakuRenderWindow.entriesFor(
+      position: position,
+      currentEntries: _danmakuSegments[segmentIndex] ?? const <DanmakuEntry>[],
+      carryDuration:
+          Duration(
+            milliseconds: (_danmakuPreferences.scrollDurationSeconds * 1000)
+                .round(),
+          ) +
+          DanmakuLaunchScheduler.defaultMaximumDelay,
+    );
   }
 
   /// 视频模式绘制不可点击的弹幕；听视频隐藏画布但保留用户原有弹幕偏好。

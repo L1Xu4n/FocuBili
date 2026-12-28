@@ -7,11 +7,13 @@ class DanmakuLaunchScheduler {
   DanmakuLaunchScheduler({
     required Duration travelDuration,
     required int maximumVisibleEntries,
-    this.maximumDelay = const Duration(seconds: 2),
+    this.maximumDelay = defaultMaximumDelay,
   }) : minimumSpacing = spacingFor(
          travelDuration: travelDuration,
          maximumVisibleEntries: maximumVisibleEntries,
        );
+
+  static const Duration defaultMaximumDelay = Duration(seconds: 2);
 
   final Duration minimumSpacing;
   final Duration maximumDelay;
