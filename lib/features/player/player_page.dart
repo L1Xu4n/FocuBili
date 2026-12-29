@@ -96,6 +96,7 @@ import 'enhancements/player_enhancement_controller.dart';
 import 'enhancements/video_chapter_widgets.dart';
 import 'playback_resume_plan.dart';
 import 'widgets/player_control_widgets.dart';
+import 'widgets/player_hover_menu.dart';
 import 'widgets/player_control_layout.dart';
 import 'widgets/player_library_action.dart';
 import 'widgets/player_note_tile.dart';

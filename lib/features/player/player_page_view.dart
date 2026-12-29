@@ -624,86 +624,78 @@ extension _PlayerPageView on _PlayerPageState {
                                     onPressed: _openPartSelector,
                                   ),
                                 if (!_playbackSnapshot.audioOnly)
-                                  SizedBox(
-                                    height: controlSize.button,
-                                    child: PopupMenuButton<int>(
-                                      key: const Key('quality-menu'),
-                                      initialValue: _playingOffline
-                                          ? _PlayerPlaybackSession
-                                                ._localCacheQuality
-                                          : _currentQuality,
-                                      tooltip: '清晰度',
-                                      padding: EdgeInsets.zero,
-                                      // 菜单使用短动画，避免点击控制项后仍感觉慢半拍。
-                                      popUpAnimationStyle:
-                                          _PlayerControlsCoordinator
-                                              ._playerPopupMenuAnimationStyle,
-                                      // 清晰度菜单选择函数保留进度后重新请求播放源。
-                                      onSelected: (int quality) =>
-                                          unawaited(_changeQuality(quality)),
-                                      // 清晰度菜单构建函数使用原生接口实际返回的档位。
-                                      itemBuilder: (BuildContext context) {
-                                        return [
-                                          if (_currentVideoDownloaded ||
-                                              _playingOffline)
-                                            const PopupMenuItem<int>(
-                                              key: Key('quality-local-cache'),
-                                              value: _PlayerPlaybackSession
-                                                  ._localCacheQuality,
-                                              child: Text('本地缓存'),
-                                            ),
-                                          ..._availableQualities.map(
-                                            (PlaybackQuality quality) =>
-                                                PopupMenuItem<int>(
-                                                  key: Key(
-                                                    'quality-${quality.id}',
-                                                  ),
-                                                  value: quality.id,
-                                                  child: Text(quality.label),
-                                                ),
-                                          ),
-                                        ];
-                                      },
+                                  PlayerHoverMenu(
+                                    key: const Key('quality-menu'),
+                                    width: 150,
+                                    trigger: SizedBox(
+                                      height: controlSize.button,
                                       child: PlayerControlLabel(
                                         scale: controlSize.scale,
                                         text: _currentQualityLabel(),
                                       ),
                                     ),
-                                  ),
-                                SizedBox(
-                                  height: controlSize.button,
-                                  child: PopupMenuButton<double>(
-                                    key: const Key('speed-menu'),
-                                    initialValue: _playbackSpeed,
-                                    tooltip: '播放倍速',
-                                    padding: EdgeInsets.zero,
-                                    // 菜单使用短动画，避免点击控制项后仍感觉慢半拍。
-                                    popUpAnimationStyle:
-                                        _PlayerControlsCoordinator
-                                            ._playerPopupMenuAnimationStyle,
-                                    // 倍速菜单选择函数把用户选择交给原生播放器。
-                                    onSelected: (double speed) =>
-                                        unawaited(_changePlaybackSpeed(speed)),
-                                    // 倍速菜单读取本机自定义档位，始终保留 1x。
-                                    itemBuilder: (BuildContext context) {
-                                      return _playbackPreferences.playbackSpeeds
-                                          .map(
-                                            (double speed) =>
-                                                PopupMenuItem<double>(
-                                                  key: Key('speed-$speed'),
-                                                  value: speed,
-                                                  child: Text(
-                                                    _formatSpeed(speed),
-                                                  ),
-                                                ),
-                                          )
-                                          .toList(growable: false);
+                                    entries: () {
+                                      final int selected = _playingOffline
+                                          ? _PlayerPlaybackSession
+                                                ._localCacheQuality
+                                          : _currentQuality;
+                                      return <Widget>[
+                                        if (_currentVideoDownloaded ||
+                                            _playingOffline)
+                                          PlayerMenuOption(
+                                            key: const Key(
+                                              'quality-local-cache',
+                                            ),
+                                            label: '本地缓存',
+                                            selected:
+                                                selected ==
+                                                _PlayerPlaybackSession
+                                                    ._localCacheQuality,
+                                            onTap: () => unawaited(
+                                              _changeQuality(
+                                                _PlayerPlaybackSession
+                                                    ._localCacheQuality,
+                                              ),
+                                            ),
+                                          ),
+                                        ..._availableQualities.map(
+                                          (
+                                            PlaybackQuality quality,
+                                          ) => PlayerMenuOption(
+                                            key: Key('quality-${quality.id}'),
+                                            label: quality.label,
+                                            selected: selected == quality.id,
+                                            onTap: () => unawaited(
+                                              _changeQuality(quality.id),
+                                            ),
+                                          ),
+                                        ),
+                                      ];
                                     },
+                                  ),
+                                PlayerHoverMenu(
+                                  key: const Key('speed-menu'),
+                                  width: 120,
+                                  trigger: SizedBox(
+                                    height: controlSize.button,
                                     child: PlayerControlLabel(
                                       scale: controlSize.scale,
                                       text: _formatSpeed(_playbackSpeed),
                                     ),
                                   ),
+                                  entries: () => _playbackPreferences
+                                      .playbackSpeeds
+                                      .map(
+                                        (double speed) => PlayerMenuOption(
+                                          key: Key('speed-$speed'),
+                                          label: _formatSpeed(speed),
+                                          selected: speed == _playbackSpeed,
+                                          onTap: () => unawaited(
+                                            _changePlaybackSpeed(speed),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(growable: false),
                                 ),
                                 PlayerCompactIconButton(
                                   scale: controlSize.scale,
