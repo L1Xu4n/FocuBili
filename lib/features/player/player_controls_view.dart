@@ -3,20 +3,11 @@ part of 'player_page.dart';
 /// 组合播放器的选集、更多菜单、视频画面和播放状态提示。
 extension _PlayerControlsView on _PlayerPageState {
   /// 组合按偏好放大的顶栏按钮，空间不足时由共用布局自动换行。
-  Widget _buildTopControlBar() {
-    final focus = _boundFocusController;
-    if (focus == null) return _buildTopControlActions(null);
-    return ListenableBuilder(
-      listenable: focus,
-      builder: (context, child) => _buildTopControlActions(focus),
-    );
-  }
+  Widget _buildTopControlBar() => _buildTopControlActions();
 
   /// Keeps the focus countdown local to the toolbar and exposes the same sheet.
-  Widget _buildTopControlActions(FocusTimerController? focus) {
+  Widget _buildTopControlActions() {
     final size = PlayerControlSize(_playbackPreferences.controlScale);
-    final inGrace = focus?.isInPauseGrace ?? false;
-    final graceWidth = 120 * size.scale;
     final actions = <Widget>[
       if (_appPlatform == AppPlatform.macos)
         PlayerCompactIconButton(
@@ -28,20 +19,7 @@ extension _PlayerControlsView on _PlayerPageState {
               ? Icons.volume_off_rounded
               : Icons.volume_up_rounded,
         ),
-      if (inGrace)
-        _buildFocusGraceButton(focus!.pauseGraceRemaining, size, graceWidth)
-      else if (focus != null)
-        PlayerCompactIconButton(
-          key: const Key('player-focus-button'),
-          scale: size.scale,
-          onPressed: () => unawaited(_openPlayerFocusSheet()),
-          icon: _observedFocusStatus == FocusSessionStatus.paused
-              ? Icons.pause_circle_outline
-              : _observedFocusSessionId == null
-              ? Icons.timer_outlined
-              : Icons.timer_rounded,
-          tooltip: _observedFocusSessionId == null ? '开始专注' : '管理专注',
-        ),
+      // 专注入口保留在画面内「● 开始专注」胶囊，顶栏不再重复。
       if (_playerEnhancementController.chapters.isNotEmpty)
         PlayerCompactIconButton(
           key: const Key('video-chapter-button'),
@@ -50,14 +28,7 @@ extension _PlayerControlsView on _PlayerPageState {
           icon: Icons.view_timeline_outlined,
           tooltip: '分段信息',
         ),
-      if (_playbackService is! PlaybackVideoSurface)
-        PlayerCompactIconButton(
-          key: const Key('picture-in-picture'),
-          scale: size.scale,
-          onPressed: () => unawaited(_enterPictureInPicture()),
-          icon: Icons.picture_in_picture_alt_rounded,
-          tooltip: '画中画',
-        ),
+      // 暂不提供画中画小窗功能，顶栏不再放该按钮。
       PlayerCompactIconButton(
         key: const Key('danmaku-toggle'),
         scale: size.scale,
@@ -107,59 +78,10 @@ extension _PlayerControlsView on _PlayerPageState {
             )
           : null,
       actions: actions,
-      actionsWidth:
-          (actions.length - 1) * size.button +
-          size.moreButton +
-          (inGrace ? graceWidth - size.button : 0),
+      actionsWidth: (actions.length - 1) * size.button + size.moreButton,
     );
   }
 
-  /// Shows the rounded-up grace time and opens the current focus controls.
-  Widget _buildFocusGraceButton(
-    Duration remaining,
-    PlayerControlSize size,
-    double width,
-  ) {
-    final seconds = (remaining.inMilliseconds + 999) ~/ 1000;
-    final time =
-        '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
-        '${(seconds % 60).toString().padLeft(2, '0')}';
-    const amber = Color(0xFFFFD58A);
-    return SizedBox(
-      width: width,
-      height: size.button,
-      child: TextButton(
-        key: const Key('player-focus-button'),
-        onPressed: () => unawaited(_openPlayerFocusSheet()),
-        style: TextButton.styleFrom(
-          foregroundColor: amber,
-          backgroundColor: const Color(0x30F2A93B),
-          side: const BorderSide(color: Color(0x55F2A93B)),
-          shape: const StadiumBorder(),
-          minimumSize: Size.zero,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.timelapse_rounded, size: 14 * size.scale),
-              const SizedBox(width: 4),
-              Text(
-                '思考缓冲 $time',
-                key: const Key('player-focus-grace-countdown'),
-                style: _playerTimeStyle(TextStyle(fontSize: size.labelFont)),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 在非全屏详情页恢复横向分P列表，用户不必先进入全屏才能选择分P。
   Widget _buildPartSelector() {
     final List<VideoPart> parts = _orderedParts();
     if (parts.length <= 1) {
