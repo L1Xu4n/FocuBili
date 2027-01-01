@@ -88,7 +88,7 @@ void main() {
     await service.addVideo(_course, part: _course.parts.first);
     await _showPage(tester, service, mode: LearningListViewMode.today);
 
-    expect(find.text('今天还没安排待学分 P'), findsOneWidget);
+    expect(find.text('今天还没有安排待学的分 P'), findsOneWidget);
     await _tap(tester, 'learning-today-browse-courses');
     expect(find.byKey(const Key('learning-list-BVPlanA:11')), findsOneWidget);
     await _tap(tester, 'learning-plan-BVPlanA:11');
@@ -99,7 +99,7 @@ void main() {
     await _tap(tester, 'learning-view-today');
     expect(find.byKey(const Key('learning-today-BVPlanA:11')), findsOneWidget);
     await _tap(tester, 'learning-today-remove-BVPlanA:11');
-    expect(find.text('今天还没安排待学分 P'), findsOneWidget);
+    expect(find.text('今天还没有安排待学的分 P'), findsOneWidget);
     expect((await service.loadEntries()).single.plannedDayKey, isNull);
     await _tap(tester, 'learning-view-courses');
     expect(find.byKey(const Key('learning-list-BVPlanA:11')), findsOneWidget);

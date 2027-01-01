@@ -4,12 +4,11 @@ part of 'focus_dashboard.dart';
 extension _FocusDashboardHomeLayout on _FocusDashboardState {
   /// 根据文字实际换行高度为首屏留足空间，矮屏和大字体允许自然滚动。
   double _homeHeroHeight(BuildContext context, Size viewport) {
-    final bool compact =
-        viewport.width >= AdaptiveLayout.tabletBreakpoint ||
-        viewport.height < 648;
-    final double preferred = compact
+    // 底部导航会压低正文高度；正文仍够高时给继续学习卡片留出完整位置。
+    final bool short = viewport.height < 600;
+    final double preferred = short
         ? (viewport.height - 64).clamp(280.0, 720.0).toDouble()
-        : (viewport.height - 88).clamp(560.0, 760.0).toDouble();
+        : (viewport.height - 200).clamp(340.0, 560.0).toDouble();
     final ThemeData theme = Theme.of(context);
     final double padding = AdaptiveLayout.centeredHorizontalPadding(
       width: viewport.width,
@@ -17,12 +16,15 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
       compact: 24,
     );
     final double width = (viewport.width - padding * 2).clamp(80.0, 840.0);
-    final double titleHeight = _measureHeroText(
-      context,
-      '焦点哔哩',
-      theme.textTheme.headlineMedium,
-      width,
-    );
+    final double titleHeight =
+        _measureHeroText(context, '焦点哔哩', theme.textTheme.labelLarge, width) +
+        8 +
+        _measureHeroText(
+          context,
+          '今天要学点什么？',
+          theme.textTheme.headlineMedium,
+          width,
+        );
     final double actionHeight =
         _measureHeroText(
           context,
@@ -140,18 +142,27 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
               ),
               _buildSubscriptionIntroduction(),
               const Spacer(),
+              GestureDetector(
+                key: const Key('home-open-about'),
+                onTap: () => Navigator.of(context).pushNamed(AppRoutes.about),
+                child: Text(
+                  '焦点哔哩',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
               Semantics(
                 header: true,
-                child: GestureDetector(
-                  key: const Key('home-open-about'),
-                  onTap: () => Navigator.of(context).pushNamed(AppRoutes.about),
-                  child: Text(
-                    '焦点哔哩',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: tokens.text,
-                    ),
+                child: Text(
+                  '今天要学点什么？',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: tokens.text,
                   ),
                 ),
               ),
@@ -170,7 +181,7 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
               if (_hasHomeDrawer)
                 IconButton(
                   key: const Key('home-scroll-hint'),
-                  tooltip: '打开学习抽屉',
+                  tooltip: '打开今日学习',
                   onPressed: _openMobileLearningDrawer,
                   icon: Icon(
                     Icons.keyboard_double_arrow_up_rounded,
@@ -361,62 +372,63 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
       widget.showContinueInWorkspaceHero &&
       !(_homeLayout?.hidden.contains(_continueLearningCardId) ?? false);
 
-  /// 工作台中保持欢迎区水平居中，空间不足时允许内部滚动。
+  /// 工作台首页先回答今天学什么，再给出搜索和继续学习。
   Widget _buildMinimalWorkspaceHome(
     BuildContext context, {
     bool showRestore = true,
+    bool compact = false,
   }) {
     final theme = Theme.of(context);
     final tokens = V7ThemeTokens.of(context);
-    return Center(
+    final content = SingleChildScrollView(
+      primary: false,
+      padding: EdgeInsets.symmetric(horizontal: 24, vertical: compact ? 8 : 14),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                '今天要学点什么？',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  color: tokens.text,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            SizedBox(height: compact ? 10 : 14),
+            _buildSearchLauncher(context),
+            const SizedBox(height: 10),
+            _buildFocusStatus(context),
+            if (_showWorkspaceContinuePreview) ...[
+              const SizedBox(height: 14),
+              widget.continueLearningCard!,
+            ],
+            if (showRestore)
+              Tooltip(
+                message: '启用抽屉并编辑',
+                child: TextButton(
+                  key: const Key('home-restore-drawer'),
+                  onPressed: _canRestoreDrawer
+                      ? _restoreDrawerForEditing
+                      : null,
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: const Text('启用抽屉'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    return KeyedSubtree(
       key: Key(
         showRestore ? 'focus-minimal-workspace-home' : 'desktop-dock-welcome',
       ),
-      child: SingleChildScrollView(
-        primary: false,
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Semantics(
-                header: true,
-                child: Text(
-                  '今天要学点什么？',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    color: tokens.text,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              _buildSearchLauncher(context),
-              const SizedBox(height: 10),
-              _buildFocusStatus(context),
-              if (_showWorkspaceContinuePreview) ...[
-                const SizedBox(height: 14),
-                widget.continueLearningCard!,
-              ],
-              if (showRestore)
-                Tooltip(
-                  message: '启用抽屉并编辑',
-                  child: TextButton(
-                    key: const Key('home-restore-drawer'),
-                    onPressed: _canRestoreDrawer
-                        ? _restoreDrawerForEditing
-                        : null,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                    ),
-                    child: const Text('启用抽屉'),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+      // 展开今日学习时欢迎区高度跟着内容走，空间不够再交给内部滚动。
+      child: Center(heightFactor: compact ? 1 : null, child: content),
     );
   }
 
@@ -428,19 +440,64 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
   ) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final dockVisible = _desktopDockOpen && constraints.maxHeight >= 200;
-        final dockHeight = (constraints.maxHeight * .57)
-            .clamp(110.0, 560.0)
-            .toDouble();
+        // 键盘和大字体同时出现时，先给看板留出可编辑高度，欢迎区超出再滚动。
+        const dockMinHeight = 112.0;
+        const welcomeMinHeight = 72.0;
+        // Scaffold 会吃掉键盘 inset，这里用剩余高度判断空间是否被压矮。
+        final tightHeight = constraints.maxHeight < 420;
+        final dockVisible =
+            _desktopDockOpen &&
+            constraints.maxHeight >= welcomeMinHeight + dockMinHeight;
+        final dockReserve = !dockVisible
+            ? 0.0
+            : tightHeight
+            ? (constraints.maxHeight - welcomeMinHeight).clamp(
+                dockMinHeight,
+                constraints.maxHeight,
+              )
+            : dockMinHeight;
+        final welcomeMaxHeight = dockVisible
+            ? constraints.maxHeight - dockReserve
+            : constraints.maxHeight;
         final horizontal = AdaptiveLayout.centeredHorizontalPadding(
           width: constraints.maxWidth,
           maxContentWidth: AdaptiveLayout.homeContentMaxWidth,
         );
+        final hiddenDockHeight = (constraints.maxHeight * .57)
+            .clamp(110.0, 560.0)
+            .toDouble();
+        final dock = Offstage(
+          offstage: !dockVisible,
+          child: ExcludeFocus(
+            excluding: !dockVisible,
+            child: TickerMode(
+              enabled: dockVisible,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(horizontal, 4, horizontal, 16),
+                child: _buildDesktopDockSurface(
+                  context,
+                  activeSession,
+                  finishedSession,
+                ),
+              ),
+            ),
+          ),
+        );
         return Column(
           children: [
-            Expanded(
-              child: _buildMinimalWorkspaceHome(context, showRestore: false),
-            ),
+            if (_desktopDockOpen)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: welcomeMaxHeight),
+                child: _buildMinimalWorkspaceHome(
+                  context,
+                  showRestore: false,
+                  compact: true,
+                ),
+              )
+            else
+              Expanded(
+                child: _buildMinimalWorkspaceHome(context, showRestore: false),
+              ),
             if (!_desktopDockOpen)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
@@ -451,35 +508,16 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
                     minimumSize: const Size(48, 48),
                   ),
                   icon: const Icon(Icons.keyboard_arrow_up_rounded),
-                  label: const Text('打开抽屉'),
+                  label: const Text('打开今日学习'),
                 ),
               ),
             if (_desktopDockVisited)
-              Offstage(
-                offstage: !dockVisible,
-                child: ExcludeFocus(
-                  excluding: !dockVisible,
-                  child: TickerMode(
-                    enabled: dockVisible,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        horizontal,
-                        0,
-                        horizontal,
-                        12,
-                      ),
-                      child: SizedBox(
-                        height: dockHeight,
-                        child: _buildDesktopDockSurface(
-                          context,
-                          activeSession,
-                          finishedSession,
-                        ),
-                      ),
-                    ),
-                  ),
+              if (dockVisible)
+                Expanded(child: dock)
+              else
+                Offstage(
+                  child: SizedBox(height: hiddenDockHeight, child: dock),
                 ),
-              ),
           ],
         );
       },
@@ -500,7 +538,7 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 2, 6, 0),
             child: V7SectionHeader(
-              title: '学习抽屉',
+              title: '今日学习',
               icon: Icons.folder_outlined,
               trailing: IconButton(
                 key: const Key('desktop-dock-collapse'),

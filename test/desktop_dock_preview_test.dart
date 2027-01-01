@@ -148,6 +148,8 @@ void main() {
       });
     }
 
+    await tester.tap(find.byKey(const Key('desktop-dock-collapse')));
+    await settle();
     await save('collapsed');
     await tester.tap(find.byKey(const Key('desktop-dock-open')));
     await settle();

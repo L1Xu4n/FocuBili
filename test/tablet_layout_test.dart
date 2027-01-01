@@ -149,7 +149,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  /// 矮横屏平板按需在搜索区下方展开学习抽屉。
+  /// 矮横屏平板默认展开今日学习，收起后仍可再次打开。
   testWidgets('矮横屏首页按需打开底部学习抽屉', (WidgetTester tester) async {
     _configureTestWindow(tester, const Size(1024, 600));
     final FocusTimerController controller = FocusTimerController(
@@ -176,14 +176,86 @@ void main() {
     final open = find.byKey(const Key('desktop-dock-open'));
     final dock = find.byKey(const Key('desktop-learning-dock'));
     expect(tester.getCenter(search).dx, closeTo(512, 1));
-    expect(dock, findsNothing);
+    expect(dock, findsOneWidget);
     expect(find.byKey(const Key('focus-home-hero')), findsNothing);
+    expect(open, findsNothing);
+    await tester.tap(find.byKey(const Key('desktop-dock-collapse')));
+    await tester.pumpAndSettle();
+    expect(dock, findsNothing);
     await tester.tap(open);
     await tester.pumpAndSettle();
     expect(dock, findsOneWidget);
     expect(tester.getRect(search).bottom, lessThan(tester.getRect(dock).top));
     expect(tester.getCenter(search).dx, closeTo(tester.getCenter(dock).dx, 1));
     expect(find.byKey(const Key('focus-ready-card')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  /// 大字体叠加键盘时，展开的今日学习仍要保住可滚动的欢迎区和看板高度。
+  testWidgets('横屏大字体打开键盘后今日学习不溢出', (WidgetTester tester) async {
+    _configureTestWindow(tester, const Size(1024, 600));
+    addTearDown(tester.view.resetViewInsets);
+    final FocusTimerController controller = FocusTimerController(
+      tickInterval: const Duration(days: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: FocusDashboard(
+            controller: controller,
+            onOpenVideo: () {},
+            onOpenStatistics: () {},
+            onOpenProfile: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('desktop-learning-dock')), findsOneWidget);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 330);
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byKey(const Key('desktop-dock-collapse')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      tester.getSize(find.byKey(const Key('desktop-learning-dock'))).height,
+      greaterThan(80),
+    );
+
+    final search = find.byKey(const Key('home-start-search'));
+    final welcomeScroll = find.descendant(
+      of: find.byKey(const Key('desktop-dock-welcome')),
+      matching: find.byType(Scrollable),
+    );
+    expect(welcomeScroll, findsOneWidget);
+    await tester.scrollUntilVisible(search, 40, scrollable: welcomeScroll);
+    await tester.pumpAndSettle();
+    expect(search.hitTestable(), findsOneWidget);
+
+    final goal = find.byKey(const Key('focus-goal-field'));
+    final dockScroll = find.descendant(
+      of: find.byKey(const PageStorageKey('desktop-learning-dock-scroll')),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.down,
+      ),
+    );
+    expect(dockScroll, findsOneWidget);
+    await tester.scrollUntilVisible(goal, 60, scrollable: dockScroll);
+    await tester.pumpAndSettle();
+    expect(goal.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
