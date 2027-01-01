@@ -427,7 +427,8 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
       key: Key(
         showRestore ? 'focus-minimal-workspace-home' : 'desktop-dock-welcome',
       ),
-      child: Center(child: content),
+      // 展开今日学习时欢迎区高度跟着内容走，空间不够再交给内部滚动。
+      child: Center(heightFactor: compact ? 1 : null, child: content),
     );
   }
 
@@ -439,7 +440,25 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
   ) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final dockVisible = _desktopDockOpen && constraints.maxHeight >= 200;
+        // 键盘和大字体同时出现时，先给看板留出可编辑高度，欢迎区超出再滚动。
+        const dockMinHeight = 112.0;
+        const welcomeMinHeight = 72.0;
+        // Scaffold 会吃掉键盘 inset，这里用剩余高度判断空间是否被压矮。
+        final tightHeight = constraints.maxHeight < 420;
+        final dockVisible =
+            _desktopDockOpen &&
+            constraints.maxHeight >= welcomeMinHeight + dockMinHeight;
+        final dockReserve = !dockVisible
+            ? 0.0
+            : tightHeight
+            ? (constraints.maxHeight - welcomeMinHeight).clamp(
+                dockMinHeight,
+                constraints.maxHeight,
+              )
+            : dockMinHeight;
+        final welcomeMaxHeight = dockVisible
+            ? constraints.maxHeight - dockReserve
+            : constraints.maxHeight;
         final horizontal = AdaptiveLayout.centeredHorizontalPadding(
           width: constraints.maxWidth,
           maxContentWidth: AdaptiveLayout.homeContentMaxWidth,
@@ -467,10 +486,13 @@ extension _FocusDashboardHomeLayout on _FocusDashboardState {
         return Column(
           children: [
             if (_desktopDockOpen)
-              _buildMinimalWorkspaceHome(
-                context,
-                showRestore: false,
-                compact: true,
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: welcomeMaxHeight),
+                child: _buildMinimalWorkspaceHome(
+                  context,
+                  showRestore: false,
+                  compact: true,
+                ),
               )
             else
               Expanded(

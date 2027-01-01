@@ -191,6 +191,74 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  /// 大字体叠加键盘时，展开的今日学习仍要保住可滚动的欢迎区和看板高度。
+  testWidgets('横屏大字体打开键盘后今日学习不溢出', (WidgetTester tester) async {
+    _configureTestWindow(tester, const Size(1024, 600));
+    addTearDown(tester.view.resetViewInsets);
+    final FocusTimerController controller = FocusTimerController(
+      tickInterval: const Duration(days: 1),
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: FocusDashboard(
+            controller: controller,
+            onOpenVideo: () {},
+            onOpenStatistics: () {},
+            onOpenProfile: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('desktop-learning-dock')), findsOneWidget);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 330);
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byKey(const Key('desktop-dock-collapse')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      tester.getSize(find.byKey(const Key('desktop-learning-dock'))).height,
+      greaterThan(80),
+    );
+
+    final search = find.byKey(const Key('home-start-search'));
+    final welcomeScroll = find.descendant(
+      of: find.byKey(const Key('desktop-dock-welcome')),
+      matching: find.byType(Scrollable),
+    );
+    expect(welcomeScroll, findsOneWidget);
+    await tester.scrollUntilVisible(search, 40, scrollable: welcomeScroll);
+    await tester.pumpAndSettle();
+    expect(search.hitTestable(), findsOneWidget);
+
+    final goal = find.byKey(const Key('focus-goal-field'));
+    final dockScroll = find.descendant(
+      of: find.byKey(const PageStorageKey('desktop-learning-dock-scroll')),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.down,
+      ),
+    );
+    expect(dockScroll, findsOneWidget);
+    await tester.scrollUntilVisible(goal, 60, scrollable: dockScroll);
+    await tester.pumpAndSettle();
+    expect(goal.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   /// 低于平板断点的矮屏也缩短欢迎区，避免首屏高度超过实际视口。
   testWidgets('矮手机首页缩短首屏且没有布局异常', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
