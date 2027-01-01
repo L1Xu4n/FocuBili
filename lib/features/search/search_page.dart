@@ -2954,9 +2954,9 @@ class _SearchEmptyState extends StatelessWidget {
                   children: <Widget>[
                     Icon(Icons.manage_search_rounded, size: 72),
                     SizedBox(height: 16),
-                    Text('搜索你真正想看的内容'),
+                    Text('输入关键词、BV 号或视频链接'),
                     SizedBox(height: 6),
-                    Text('支持关键词候选、筛选、分页和 BV 直达'),
+                    Text('结果只来自你主动搜索的内容'),
                   ],
                 ),
               ),

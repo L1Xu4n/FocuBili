@@ -1453,9 +1453,11 @@ void main() {
     expect(app.locale, const Locale('zh', 'CN'));
     expect(app.themeMode, ThemeMode.system);
     expect(find.text('焦点哔哩'), findsWidgets);
+    expect(find.text('今天要学点什么？'), findsOneWidget);
     expect(find.byKey(const Key('home-start-search')), findsOneWidget);
-    expect(find.text('首页'), findsOneWidget);
-    expect(find.text('我的'), findsOneWidget);
+    expect(find.byKey(const Key('mobile-bottom-nav')), findsOneWidget);
+    expect(find.text('首页'), findsWidgets);
+    expect(find.text('我的'), findsWidgets);
   });
 
   /// 验证根组件启动时恢复本机深色选择，而不是每次强制跟随系统。

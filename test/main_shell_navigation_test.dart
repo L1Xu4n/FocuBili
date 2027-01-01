@@ -226,7 +226,10 @@ void main() {
       of: subscription,
       matching: find.byType(Badge),
     );
-    final unread = find.bySemanticsLabel(RegExp('2 条未读'));
+    final unread = find.descendant(
+      of: rail,
+      matching: find.bySemanticsLabel(RegExp('2 条未读')),
+    );
     final semantics = tester.ensureSemantics();
     try {
       await tester.pump();
@@ -259,7 +262,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(badge, findsOneWidget);
       expect(unread, findsOneWidget);
-      expect(find.byKey(const Key('desktop-dock-open')), findsOneWidget);
+      expect(find.byKey(const Key('desktop-learning-dock')), findsOneWidget);
+      expect(find.byKey(const Key('desktop-dock-collapse')), findsOneWidget);
       expect(await visualPreferences.setShowUnreadBadge(false), isTrue);
       await tester.pumpAndSettle();
       expect(badge, findsNothing);

@@ -210,7 +210,7 @@ class TodayLearningView extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '今天还没安排待学分 P',
+                '今天还没有安排待学的分 P',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),

@@ -165,9 +165,9 @@ class _FocusDashboardState extends State<FocusDashboard> {
       widget.workspace ??
       AdaptiveLayout.usesWorkspace(MediaQuery.sizeOf(context));
 
-  // 收起工作台抽屉是临时操作，不改变已保存的卡片。
-  bool _desktopDockOpen = false;
-  bool _desktopDockVisited = false;
+  // 工作台默认展开今日学习，收起只是临时操作，不改变已保存的卡片。
+  bool _desktopDockOpen = true;
+  bool _desktopDockVisited = true;
 
   /// 临时展开或收起底部抽屉，保留用户的布局与滚动。
   void _toggleDesktopDock() {

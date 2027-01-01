@@ -149,7 +149,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  /// 矮横屏平板按需在搜索区下方展开学习抽屉。
+  /// 矮横屏平板默认展开今日学习，收起后仍可再次打开。
   testWidgets('矮横屏首页按需打开底部学习抽屉', (WidgetTester tester) async {
     _configureTestWindow(tester, const Size(1024, 600));
     final FocusTimerController controller = FocusTimerController(
@@ -176,8 +176,12 @@ void main() {
     final open = find.byKey(const Key('desktop-dock-open'));
     final dock = find.byKey(const Key('desktop-learning-dock'));
     expect(tester.getCenter(search).dx, closeTo(512, 1));
-    expect(dock, findsNothing);
+    expect(dock, findsOneWidget);
     expect(find.byKey(const Key('focus-home-hero')), findsNothing);
+    expect(open, findsNothing);
+    await tester.tap(find.byKey(const Key('desktop-dock-collapse')));
+    await tester.pumpAndSettle();
+    expect(dock, findsNothing);
     await tester.tap(open);
     await tester.pumpAndSettle();
     expect(dock, findsOneWidget);

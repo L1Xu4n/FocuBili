@@ -495,18 +495,9 @@ void main() {
       }
 
       checkCenter();
-      expect(
-        tester.getCenter(open).dx,
-        closeTo(tester.getCenter(search).dx, 1),
-      );
-      expect(
-        tester.getRect(open).top,
-        greaterThan(tester.getRect(search).bottom),
-      );
-      expect(dock, findsNothing);
-      await _tap(tester, open);
       expect(open, findsNothing);
-      expect(find.text('学习抽屉'), findsOneWidget);
+      expect(dock, findsOneWidget);
+      expect(find.text('今日学习'), findsOneWidget);
       expect(tester.getRect(search).bottom, lessThan(tester.getRect(dock).top));
       expect(tester.getRect(dock).contains(tester.getCenter(collapse)), isTrue);
       checkCenter();
@@ -570,19 +561,23 @@ void main() {
       final rail = find.byKey(const Key('workspace-navigation-rail'));
       final hero = find.byKey(const Key('focus-home-hero'));
       final subscription = _subscriptionRailAction();
-      expect(open, findsOneWidget);
-      expect(tester.getSize(open).height, greaterThanOrEqualTo(48));
+      expect(collapse, findsOneWidget);
       expect(search.hitTestable(), findsOneWidget);
       expect(hero, findsNothing);
-      expect(dock, findsNothing);
+      expect(dock, findsOneWidget);
       expect(subscription, findsOneWidget);
       expect(about, findsOneWidget);
 
-      final closedCenter = tester.getCenter(search);
-      await _tap(tester, open);
       final openCenter = tester.getCenter(search);
-      expect(openCenter.dx, closeTo(closedCenter.dx, 1));
-      expect(openCenter.dy, lessThan(closedCenter.dy));
+      await _tap(tester, collapse);
+      final closedCenter = tester.getCenter(search);
+      expect(open, findsOneWidget);
+      expect(tester.getSize(open).height, greaterThanOrEqualTo(48));
+      expect(closedCenter.dx, closeTo(openCenter.dx, 1));
+      expect(closedCenter.dy, greaterThan(openCenter.dy));
+      await _tap(tester, open);
+      expect(tester.getCenter(search).dx, closeTo(openCenter.dx, 1));
+      expect(tester.getCenter(search).dy, closeTo(openCenter.dy, 1));
       expect(
         tester.getBottomLeft(search).dy,
         lessThan(tester.getTopLeft(dock).dy),
@@ -709,7 +704,7 @@ void main() {
         useMainShell: true,
       );
       if (desktop) {
-        await _tap(tester, find.byKey(const Key('desktop-dock-open')));
+        expect(find.byKey(const Key('desktop-learning-dock')), findsOneWidget);
       }
       final card = find.byKey(const Key('focus-today-summary'));
       final action = find.byKey(
@@ -811,7 +806,7 @@ void main() {
     await subscriptions.setEnabled(true);
     await _settle(tester);
     check(true);
-    await _tap(tester, open);
+    expect(close, findsOneWidget);
     check(true);
     await subscriptions.setEnabled(false);
     await _settle(tester);
@@ -837,7 +832,7 @@ void main() {
     final open = find.byKey(const Key('desktop-dock-open'));
     final dock = find.byKey(const Key('desktop-learning-dock'));
     final restore = find.byKey(const Key('home-restore-drawer'));
-    await _tap(tester, open);
+    expect(dock, findsOneWidget);
     await _tap(tester, find.widgetWithText(TextButton, '自定义'));
     for (final id in ['home.favorites', 'home.followings']) {
       await _tap(tester, find.byKey(ValueKey('dashboard-hide-$id')));

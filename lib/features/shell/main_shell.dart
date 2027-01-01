@@ -425,6 +425,53 @@ class _MainShellState extends State<MainShell>
     );
   }
 
+  /// 手机底部始终露出五个一级目的地，抽屉继续承担设置和账号入口。
+  Widget _buildMobileBottomNav(BuildContext context) {
+    final focus = FocusTimerScope.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge([_subscriptions, focus]),
+      builder: (context, _) {
+        final unread = visibleSubscriptionUnread(
+          context,
+          _subscriptions,
+          focusActive: focus.hasActiveSession,
+        );
+        return NavigationBar(
+          key: const Key('mobile-bottom-nav'),
+          selectedIndex: _selected.index,
+          onDestinationSelected: (index) =>
+              _selectDestination(ShellDestination.values[index]),
+          destinations: [
+            for (final destination in ShellDestination.values)
+              NavigationDestination(
+                key: Key('mobile-bottom-nav-${destination.name}'),
+                icon: _mobileNavIcon(destination, unread),
+                selectedIcon: _mobileNavIcon(destination, unread),
+                label: destination == ShellDestination.subscriptions
+                    ? '订阅'
+                    : destination.label,
+                tooltip: destination.label,
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 订阅未读只出现在底部导航图标上，避免和抽屉徽标抢同一条文案。
+  Widget _mobileNavIcon(ShellDestination destination, int unread) {
+    final icon = Icon(
+      destination.icon,
+      semanticLabel: destination == ShellDestination.subscriptions && unread > 0
+          ? '${destination.label}，$unread 条未读'
+          : destination.label,
+    );
+    if (destination != ShellDestination.subscriptions || unread <= 0) {
+      return icon;
+    }
+    return Badge.count(count: unread, child: icon);
+  }
+
   /// 始终使用同一页面堆栈，旋转和切换输入方式时也保留页面状态。
   @override
   Widget build(BuildContext context) {
@@ -452,6 +499,7 @@ class _MainShellState extends State<MainShell>
                 onClose: _closeNavigationDrawer,
                 onSettings: _openSettings,
               ),
+        bottomNavigationBar: workspace ? null : _buildMobileBottomNav(context),
         body: SafeArea(
           bottom: false,
           child: LayoutBuilder(
