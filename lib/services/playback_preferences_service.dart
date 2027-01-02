@@ -2,12 +2,38 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../features/player/player_page_theme.dart';
 import '../models/playback_preferences.dart';
 
 /// 在设备本地读取和保存播放器个性化配置，不会上传任何用户偏好。
 class PlaybackPreferencesService {
   /// 创建播放器配置服务；默认通过 SharedPreferences 保存开关。
   const PlaybackPreferencesService();
+
+  /// 播放页外观三态（跟随主界面 / 浅色 / 深色）持久化 key。
+  static const String playerThemeModeKey =
+      'playback_preferences.player_theme_mode';
+
+  /// 读取播放页外观模式；没有存过时默认深色（对齐官方播放页）。
+  Future<PlayerThemeMode> loadPlayerThemeMode() async {
+    final SharedPreferences preferences = await SharedPreferences.getInstance();
+    final String? raw = preferences.getString(playerThemeModeKey);
+    if (raw != null) {
+      for (final PlayerThemeMode mode in PlayerThemeMode.values) {
+        if (mode.name == raw) return mode;
+      }
+    }
+    return PlayerThemeMode.dark;
+  }
+
+  /// 保存播放页外观模式。
+  Future<void> savePlayerThemeMode(PlayerThemeMode mode) async {
+    final SharedPreferences preferences = await SharedPreferences.getInstance();
+    final bool ok = await preferences.setString(playerThemeModeKey, mode.name);
+    if (!ok) {
+      throw StateError('播放页外观保存失败');
+    }
+  }
 
   static const linePreferenceKey = 'playback_preferences.line_preference';
   static const modeKey = 'playback_preferences.mode';
